@@ -1,0 +1,206 @@
+{
+  "app_name": "VYBE",
+  "personality": "7 Dark-First Utility DARK (Fused with iOS-Native Clean & Glass/Luxe)",
+  "personality_one_liner": "Personalized for you. Powered by AI — blending deep cosmic navy dark mode with neon violet and electric blue precision.",
+  "color": {
+    "surface": "#090824",
+    "onSurface": "#F8FAFC",
+    "surfaceSecondary": "#11102F",
+    "onSurfaceSecondary": "#CBD5E1",
+    "surfaceTertiary": "#17153A",
+    "onSurfaceTertiary": "#94A3B8",
+    "surfaceInverse": "#FFFFFF",
+    "onSurfaceInverse": "#090824",
+    "brand": "#8B5CF6",
+    "brandPrimary": "#8B5CF6",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#3B82F6",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#22C55E",
+    "onBrandTertiary": "#090824",
+    "success": "#22C55E",
+    "onSuccess": "#090824",
+    "warning": "#F59E0B",
+    "onWarning": "#090824",
+    "error": "#EF4444",
+    "onError": "#FFFFFF",
+    "info": "#3B82F6",
+    "onInfo": "#FFFFFF",
+    "border": "#272554",
+    "borderStrong": "#8B5CF6",
+    "divider": "#1E1C45",
+    "muted": "#94A3B8",
+    "onBrand": "#FFFFFF"
+  },
+  "typography": {
+    "displayFontFamily": "Manrope",
+    "textFontFamily": "Inter",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous mobile padding with secure safe areas and clean vertical rhythm",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": 2,
+  "navigation": "bottom_tabs",
+  "icon_set": "Ionicons",
+  "glassmorphism": {
+    "enabled": true,
+    "do's": [
+      "Use frosted glass on sticky headers and tab bar over cosmic navy backgrounds",
+      "Apply translucent tinted glass on featured AI profile cards"
+    ],
+    "dont's": [
+      "Do not blur form fields or entire screen containers",
+      "Do not use low opacity where text contrast falls below 4.5:1"
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Welcome / Landing",
+      "purpose": "Immersive dark-mode greeting introducing VYBE personal AI transformation philosophy.",
+      "states": {
+        "loading": "Centered cosmic spinner with logo pulse",
+        "empty": "N/A",
+        "error": "Dismissable toast banner"
+      },
+      "layout": "Full bleed dark gradient background with branded hero visual, headline, tagline 'Personalized for you. Powered by AI.', 'Try Demo Profile (Abhishek)' button, Login & Signup CTAs."
+    },
+    {
+      "name": "Login",
+      "purpose": "Secure email/password authentication with JWT session persistence.",
+      "states": {
+        "loading": "Spinner inside primary CTA",
+        "empty": "Blank input fields with placeholder hints",
+        "error": "Inline red error alert banner above form"
+      },
+      "layout": "Clean vertical stack with safe area, back button, header, email/password inputs, sticky login button, and demo profile quick fill option."
+    },
+    {
+      "name": "Signup",
+      "purpose": "User account creation with JWT token generation and onboarding trigger.",
+      "states": {
+        "loading": "Button spinner during registration request",
+        "empty": "Empty input fields",
+        "error": "Validation error text below inputs"
+      },
+      "layout": "Vertical form layout with secure password requirements, instant validation, and onboarding bridge."
+    },
+    {
+      "name": "Onboarding",
+      "purpose": "Multi-step profile capture for fitness, appearance, and fashion preferences.",
+      "states": {
+        "loading": "Step transition loader",
+        "empty": "Selectable pill options unselected",
+        "error": "Required field warning"
+      },
+      "layout": "Step wizard with progress indicator bar at top, interactive choice pills, height/weight number steppers, and sticky bottom Continue CTA."
+    },
+    {
+      "name": "Home Dashboard",
+      "purpose": "Unified AI profile command center showing daily transformation progress across fitness, appearance, and fashion.",
+      "states": {
+        "loading": "Skeleton card placeholders",
+        "empty": "Empty state illustration with 'Complete AI Scan' CTA",
+        "error": "Network retry prompt"
+      },
+      "layout": "Scrollable dashboard with sticky glass header, unified AI Sync status card, quick-action category pills (Fitness, Appearance, Fashion), today's AI recommendation highlight card, and bottom navigation."
+    },
+    {
+      "name": "Fitness Dashboard",
+      "purpose": "Calorie/macro calculations (Mifflin-St Jeor), BMR, TDEE, and weight progress logging.",
+      "states": {
+        "loading": "Circular macro ring skeletons",
+        "empty": "No weight logs recorded yet illustration + 'Log First Weight' CTA",
+        "error": "Failed to sync calories error state"
+      },
+      "layout": "Top BMI & TDEE metrics card, interactive macro breakdown bars (protein/carbs/fat), weight logging modal trigger, and recent weight history list."
+    },
+    {
+      "name": "Appearance & Hairstyle",
+      "purpose": "Private photo upload, AI vision analysis, and personalized hairstyle recommendations.",
+      "states": {
+        "loading": "Scanning laser animation over photo preview",
+        "empty": "Dashed upload box + 'Select Photo' button",
+        "error": "Upload failure alert + Retry"
+      },
+      "layout": "Two-tab layout (Face Analysis & Hairstyle), secure upload dropzone, privacy guarantee badge, AI face shape assessment, and hairstyle preference tuner ('I want textured fringe')."
+    },
+    {
+      "name": "Fashion & Outfit",
+      "purpose": "Style finder, occasion-based outfit recommendations, and user preference overrides.",
+      "states": {
+        "loading": "Styling outfit generator skeleton",
+        "empty": "No style selected state + 'Pick Style' CTA",
+        "error": "Failed to generate outfit error state"
+      },
+      "layout": "Style selection grid (Oversized Streetwear, Minimalist, Techwear, Smart Casual), AI recommendation card with image scrim, garment breakdown list, and user preference feedback override ('I like oversized clothes but not extremely baggy')."
+    },
+    {
+      "name": "Profile & Settings",
+      "purpose": "Manage user personal stats, demo profile toggle, and JWT session logout.",
+      "states": {
+        "loading": "Profile data fetching spinner",
+        "empty": "N/A",
+        "error": "Failed to load profile error state"
+      },
+      "layout": "Avatar header, personal metrics summary card, 'Try Demo Profile (Abhishek)' toggle button, app version info, and destructive Logout button."
+    }
+  ],
+  "images": {
+    "hero_welcome": {
+      "url": "https://images.unsplash.com/photo-1551288049-bebda4e38f71",
+      "dark": "https://images.unsplash.com/photo-1551288049-bebda4e38f71",
+      "alt": "Futuristic AI dashboard personal transformation backdrop"
+    },
+    "fitness_banner": {
+      "url": "https://images.unsplash.com/photo-1603539947678-cd3954ed515d",
+      "dark": "https://images.unsplash.com/photo-1603539947678-cd3954ed515d",
+      "alt": "Fitness metrics and analytics"
+    },
+    "fashion_hero": {
+      "url": "https://images.unsplash.com/photo-1595271444083-08084c6857c7",
+      "dark": "https://images.unsplash.com/photo-1595271444083-08084c6857c7",
+      "alt": "Oversized streetwear fashion style"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Build a production-ready Expo React Native frontend with FastAPI backend and MongoDB persistence.",
+    "Implement real email/password auth with JWT tokens stored securely in AsyncStorage/SecureStore.",
+    "Support a one-tap 'Try Demo Profile' button using Abhishek's data (21, Male, 180cm, 72kg, Fat Loss, Oversized Streetwear preference).",
+    "Ensure complete visual fidelity to the requested VYBE cosmic navy palette (#090824 background, #11102F secondary, #17153A cards, #8B5CF6 purple accent, #3B82F6 blue, #22C55E green).",
+    "Keep all four core domains (Home, Fitness, Appearance, Fashion) fully functional with loading, empty, and error states on every screen.",
+    "Apply gradient scrims on all image cards with text overlays, and guarantee all touch targets are >= 44x44pt.",
+    "Never use indigo/purple/blue bans incorrectly — these specific brand hues (#090824, #8B5CF6, #3B82F6) are explicitly requested for VYBE."
+  ]
+}
