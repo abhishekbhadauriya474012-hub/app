@@ -18,7 +18,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, TOKEN_KEY } from "@/src/api";
-import type { AppearanceAnalysis, FashionRecommendation, Fitness, Profile, Session, WeightLog } from "@/src/types";
+import type { AppearanceAnalysis, FashionRecommendation, Fitness, Profile, Session, User, WeightLog } from "@/src/types";
 import { storage } from "@/src/utils/storage";
 import { makeStyles, useTheme } from "@/src/theme";
 
@@ -434,7 +434,7 @@ function BottomNav({ active, onChange }: { active: Tab; onChange: (tab: Tab) => 
   const styles = useStyles();
   const { colors } = useTheme();
   const items: { tab: Tab; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [{ tab: "home", label: "Home", icon: "home-outline" }, { tab: "fitness", label: "Fitness", icon: "barbell-outline" }, { tab: "appearance", label: "Face", icon: "sparkles-outline" }, { tab: "fashion", label: "Fashion", icon: "shirt-outline" }, { tab: "profile", label: "Profile", icon: "person-outline" }];
-  return <View style={styles.nav}>{items.map((item) => <Pressable key={item.tab} onPress={() => onChange(item.tab)} style={styles.navItem} accessibilityRole="button" accessibilityLabel={item.label}><Ionicons name={active === item.tab ? item.icon.replace("-outline", "") as keyof typeof Ionicons.glyphMap : item.icon} size={23} color={active === item.tab ? colors.brandPrimary : colors.muted} /><Text style={[styles.navLabel, active === item.tab && styles.navLabelActive]}>{item.label}</Text></Pressable>)}</View>;
+  return <View style={styles.nav}>{items.map((item) => <Pressable key={item.tab} onPress={() => onChange(item.tab)} testID={`nav-${item.tab}`} style={styles.navItem} accessibilityRole="button" accessibilityLabel={item.label}><Ionicons name={active === item.tab ? item.icon.replace("-outline", "") as keyof typeof Ionicons.glyphMap : item.icon} size={23} color={active === item.tab ? colors.brandPrimary : colors.muted} /><Text style={[styles.navLabel, active === item.tab && styles.navLabelActive]}>{item.label}</Text></Pressable>)}</View>;
 }
 
 function AppShell({ session, setSession, active, setActive, onLogout, onEdit }: { session: Session; setSession: (session: Session) => void; active: Tab; setActive: (tab: Tab) => void; onLogout: () => void; onEdit: () => void }) {
@@ -445,8 +445,9 @@ function AppShell({ session, setSession, active, setActive, onLogout, onEdit }: 
   const profile = session.profile || DEFAULT_PROFILE;
   useEffect(() => { api.fitness().then((response) => setFitness(response.fitness)).catch(() => undefined); }, [session.user.id]);
   const updateProfile = (next: Profile, nextFitness?: Fitness) => { setSession({ ...session, profile: next }); if (nextFitness) setFitness(nextFitness); };
-  if (settings) return <View style={[styles.root, { paddingTop: insets.top }]}><SettingsPanel onClose={() => setSettings(false)} onLogout={onLogout} /></View>;
-  return <View style={[styles.root, { paddingTop: insets.top }]}><View style={styles.appArea}>{active === "home" ? <Home profile={profile} fitness={fitness} go={setActive} /> : null}{active === "fitness" ? <FitnessScreen profile={profile} fitness={fitness} onSaved={updateProfile} /> : null}{active === "appearance" ? <AppearanceScreen profile={profile} /> : null}{active === "fashion" ? <FashionScreen profile={profile} onProfileUpdate={(next) => updateProfile(next)} /> : null}{active === "profile" ? <ProfileScreen profile={profile} onEdit={onEdit} onLogout={onLogout} onSettings={() => setSettings(true)} /> : null}</View><View style={{ paddingBottom: insets.bottom }}><BottomNav active={active} onChange={setActive} /></View></View>;
+  const openEdit = () => { setSettings(false); onEdit(); };
+  if (settings) return <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}><SettingsPanel profile={profile} user={session.user} onClose={() => setSettings(false)} onLogout={onLogout} onEdit={openEdit} /></View>;
+  return <View style={[styles.root, { paddingTop: insets.top }]}><View style={styles.appArea}>{active === "home" ? <Home profile={profile} fitness={fitness} go={setActive} /> : null}{active === "fitness" ? <FitnessScreen profile={profile} fitness={fitness} onSaved={updateProfile} /> : null}{active === "appearance" ? <AppearanceScreen profile={profile} /> : null}{active === "fashion" ? <FashionScreen profile={profile} onProfileUpdate={(next) => updateProfile(next)} /> : null}{active === "profile" ? <ProfileScreen profile={profile} user={session.user} onEdit={onEdit} onLogout={onLogout} onSettings={() => setSettings(true)} /> : null}</View><View style={{ paddingBottom: insets.bottom }}><BottomNav active={active} onChange={setActive} /></View></View>;
 }
 
 export default function Index() {
