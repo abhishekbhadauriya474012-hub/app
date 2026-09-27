@@ -19,6 +19,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 from starlette.middleware.cors import CORSMiddleware
 
+from tryon_routes import create_tryon_router
+
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
@@ -525,6 +527,7 @@ async def latest_fashion(user: Dict[str, Any] = Depends(current_user)) -> Option
 
 
 app.include_router(api_router)
+app.include_router(create_tryon_router(db, current_user, get_profile, JWT_SECRET), prefix="/api")
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

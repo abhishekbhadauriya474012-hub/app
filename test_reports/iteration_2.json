@@ -1,0 +1,32 @@
+{
+  "summary": "VYBE Virtual Try-On (DEMO MODE) — full E2E. Backend: 34/34 pytest passing (15 regression + 19 new try-on covering config, create 202, prompt correctness including 'Fit: oversized but structured.' + style_note context, polling → completed within ~5s, /video 200 + Accept-Ranges, Range → 206 + Content-Range, missing/tampered token → 401/422, cross-user access → 404, save + /looks, unknown id → 404, unauthenticated → 401, all validation branches — gif-as-video/png-as-mp4/gif-garment/text-garment/empty-video/missing-field, and no Emergent LLM key or stack traces in error bodies). Frontend (390x844): Welcome → Demo login → Fashion tab → Virtual Try-On section renders with DEMO MODE badge + tryon-demo-notice, ✨ TRY IT ON aria-disabled=true initially, video pick + preview + replace/remove working, still disabled with only video, garment pick enables the CTA (aria-disabled=None), preference typed, generation runs (tryon-loading visible), tryon-result appears with all controls (result-video, playpause, replay, fullscreen, try-another, change-garment, change-preference, save-look), Save Look → 'Saved', 'Saved looks · N' card visible and increments across saves, Change Garment returns to input keeping video. Existing 'Generate my outfit' still produces fashion-result-card. Regression tabs (Home/Fitness/Face/Profile) load without errors; Settings → Logout returns to Welcome. Frontend source scan for 'DECART_API_KEY' finds only the intentional demo-notice display text (no secret values). No deprecated Expo packages detected (uses expo-video, not expo-av).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/backend/tests/test_tryon.py",
+    "/app/test_reports/pytest/regression_results.xml",
+    "/app/test_reports/pytest/tryon_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "tryon_routes.py:281 — /tryon/{job_id}/video authorizes by JWT sub only (from media token). The bearer Authorization header is NOT required for media endpoints; access is solely via the short-lived signed t= param. This is intentional (so <video src=...> can play without headers) and the token is scoped by kind=tryon-media, job id, and user id — safe. Documented here for future reviewers.",
+    "tryon_routes.py:34 — MAX_VIDEO_BYTES=50MB and MAX_IMAGE_BYTES=10MB match frontend limits — good. Consider surfacing the same numbers from /tryon/config to the FE instead of duplicating MAX_VIDEO_MB/MAX_IMAGE_MB constants in virtual-tryon.tsx (single source of truth).",
+    "server.py file size continues to grow — still under 700 lines but revisit split threshold as noted in iteration_1.",
+    "virtual-tryon.tsx:260 intentionally renders the string 'DECART_API_KEY' as user guidance in the demo notice. Acceptable — it's the env var NAME, not a value; no secret exposure."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_tryon.py (new)"
+  ],
+  "success_rate": {"backend": "100% (34/34)", "frontend": "100% (all try-on + regression flows)"},
+  "seed_data_creation": "Demo user's saved-looks now contains 3 completed try-on jobs (mp4 + png stored in GridFS bucket 'tryon_media'). Additional throwaway user tryon_*@vybeqa.com registered for cross-user isolation tests.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Try-on tests live at /app/backend/tests/test_tryon.py — module-scoped fixtures share a single created_job across streaming/save tests. Requires /tmp/sample_tryon.mp4 (H.264 mp4, ftyp/isom) and /tmp/garment.png (300x300) present on disk. Headless Chromium renders the completed H.264 video as a black poster frame — this is a codec limitation, NOT a bug; the /api/tryon/{id}/video endpoint itself returns 200 (203KB+ body) or 206 (Content-Range bytes 0-1023/507579) as verified by pytest. Fallback_reason is always populated in DEMO mode with the safe helper string 'DECART_API_KEY is not configured on the server'. Frontend disabled state for the ✨ TRY IT ON button reads aria-disabled='true' when disabled and aria-disabled=None (attribute absent) when enabled — assert both explicitly.",
+  "rca_of_issue": "N/A — no failing paths. One initial test assertion was overly strict ('decart_api_key' string forbidden anywhere in the response body) and hit the intentional fallback_reason message; loosened to check for real secret leaks (sk-emergent, Traceback) only."
+}

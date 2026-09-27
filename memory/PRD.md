@@ -16,6 +16,7 @@ VYBE is a mobile-first AI personal transformation app across three areas: **Fitn
 4. **Fitness AI** — Editable goal, activity and weight. Recomputes BMI (weight/(h/100)²), Mifflin-St Jeor BMR, TDEE (×activity multiplier), calories (Fat Loss −350 / Maintain / Weight Gain +300), macros (protein/carbs/fat) and water. Weight logs + a simple bar-chart progress view.
 5. **Appearance AI** — Photo picker (private, base64, permission-guarded), multi-stage loading (Uploading → Analyzing → Understanding → Preparing → Ready), safe non-medical language, base skincare guidance, and the AI-suggests / You-choose / VYBE-result hairstyle personalization panel.
 6. **Fashion AI** — 18 style chips, style note, 8 occasions. Generates outfit with top/bottom/shoes/accessories/colors/fit + signal grid (fit/color/proportion/style_match).
+6b. **✨ Virtual Try-On (Fashion)** — Upload short video (MP4/MOV/WebM ≤ 50 MB) + garment image (JPG/PNG/WebP ≤ 10 MB) + fit preference → `✨ TRY IT ON` (disabled until both inputs) → staged loader (Uploading → Preparing → Applying → Finalizing) → result player (play/pause/replay/fullscreen) with Try Another / Change Garment / Change Preference / Save Look. Provider abstraction in `backend/tryon_provider.py`: **Lucy 2.1 / Decart** (`POST api.decart.ai/v1/jobs/lucy-2.1`, poll `GET /v1/jobs/{id}`, download `/content`, header `X-API-KEY`) when `DECART_API_KEY` is set; otherwise clearly-labelled **DEMO MODE** (runs the real pipeline and returns the wearer's original clip — never faked as a Lucy result). Prompt: "Substitute the current top with the garment in the reference image. Fit: {preference}. Style context from the wearer: {profile style_note}." Media stored in Mongo GridFS (`tryon_media`), jobs in `tryon_jobs`, streamed via short-lived signed media tokens. One garment (top) per generation; `garment_slot` (top/bottom/full) is future-ready.
 7. **Profile** — Unified Personal AI Profile summary + edit + logout.
 8. **Settings** — Account, Privacy, Appearance (Dark VYBE default), Notifications toggles, AI preferences toggles, Logout.
 
@@ -27,6 +28,10 @@ VYBE is a mobile-first AI personal transformation app across three areas: **Fitn
 - `POST /appearance/analyze`, `GET /appearance/latest`
 - `POST /hairstyle`
 - `POST /fashion/recommend`, `GET /fashion/latest`
+- Virtual Try-On: `GET /tryon/config`, `POST /tryon` (multipart video+garment+preference+garment_slot, 202), `GET /tryon/{id}` (queued/processing/completed/failed), `POST /tryon/{id}/save`, `GET /tryon/looks`, `GET /tryon/{id}/video?t=`, `GET /tryon/{id}/garment?t=`
+
+## Configuration
+- `backend/.env` → `DECART_API_KEY=""` (empty = DEMO MODE). Add a key from https://platform.decart.ai → API Keys to enable real Lucy 2.1 generation. Never exposed to the frontend.
 
 ## Demo profile
 Abhishek · 21 · Male · 180 cm · 72 kg · Fat Loss · Long/Thick/Straight hair · Oversized Streetwear (see `/app/memory/test_credentials.md`).

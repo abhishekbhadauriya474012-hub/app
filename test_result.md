@@ -101,3 +101,10 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+## Iteration 2 — Virtual Try-On (Lucy 2.1 / Decart) — main agent notes
+- New backend: /app/backend/tryon_provider.py (DecartLucyProvider + DemoTryOnProvider), /app/backend/tryon_routes.py mounted at /api/tryon
+  - GET /api/tryon/config, POST /api/tryon (multipart: video, garment, preference, garment_slot), GET /api/tryon/{id}, POST /api/tryon/{id}/save, GET /api/tryon/looks, GET /api/tryon/{id}/video?t=, GET /api/tryon/{id}/garment?t= (token-signed streams w/ Range)
+  - DECART_API_KEY empty in backend/.env → DEMO MODE (returns wearer's original clip, labelled). Invalid key → ProviderError → demo fallback with fallback_reason.
+- New frontend: /app/frontend/src/components/virtual-tryon.tsx rendered at bottom of Fashion tab (testIDs: virtual-tryon-section, tryon-video-pick, tryon-garment-pick, tryon-preference-input, tryon-generate-button, tryon-loading, tryon-result, tryon-try-another, tryon-save-look ...)
+- Test assets: /tmp/sample_tryon.mp4 (5s, 500KB), /tmp/garment.png
+- Main agent verified via playwright: upload → generation → result → save → try another all pass on web.

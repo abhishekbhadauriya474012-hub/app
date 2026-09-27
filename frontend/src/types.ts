@@ -60,3 +60,33 @@ export type FashionRecommendation = {
 };
 
 export type WeightLog = { id: string; weight_kg: number; logged_date: string; created_at: string };
+
+export type TryOnStatus = "queued" | "processing" | "completed" | "failed";
+
+export type TryOnJob = {
+  id: string;
+  status: TryOnStatus;
+  mode: "LUCY" | "DEMO";
+  provider: string;
+  model: string;
+  garment_slot: "top" | "bottom" | "full";
+  preference: string;
+  prompt: string;
+  error: string | null;
+  fallback_reason: string | null;
+  progress: number | null;
+  saved: boolean;
+  created_at: string;
+  updated_at?: string;
+  garment_url: string;
+  video_url: string | null;
+};
+
+export type TryOnConfig = {
+  configured: boolean;
+  mode: "LUCY" | "DEMO";
+  provider: string;
+  model: string;
+  limits: { video_max_mb: number; image_max_mb: number; video_formats: string[]; image_formats: string[] };
+  garment_slots: string[];
+};

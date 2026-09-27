@@ -1,11 +1,18 @@
 import Constants from "expo-constants";
 
 import { storage } from "@/src/utils/storage";
-import type { AppearanceAnalysis, FashionRecommendation, Fitness, Profile, Session, User, WeightLog } from "@/src/types";
+import type { AppearanceAnalysis, FashionRecommendation, Fitness, Profile, Session, TryOnConfig, TryOnJob, User, WeightLog } from "@/src/types";
 
 const configuredUrl = Constants.expoConfig?.extra?.EXPO_PUBLIC_BACKEND_URL || process.env.EXPO_PUBLIC_BACKEND_URL;
-const API_BASE = `${configuredUrl || ""}/api`;
+export const BACKEND_URL: string = configuredUrl || "";
+const API_BASE = `${BACKEND_URL}/api`;
 export const TOKEN_KEY = "vybe_auth_token";
+
+/** Backend returns relative, token-signed media paths; prefix them with the configured backend URL. */
+export function mediaUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  return path.startsWith("http") ? path : `${BACKEND_URL}${path}`;
+}
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = await storage.secureGet(TOKEN_KEY, null);
@@ -15,6 +22,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.detail || "Something went wrong. Please try again.");
+  return payload as T;
+}
+
+async function upload<T>(path: string, form: FormData): Promise<T> {
+  const token = await storage.secureGet(TOKEN_KEY, null);
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(`${API_BASE}${path}`, { method: "POST", body: form, headers });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Upload failed. Please check your files and try again.");
   return payload as T;
 }
 
@@ -37,5 +54,10 @@ export const api = {
   fashion: (body: { styles: string[]; style_note: string; occasion: string }) => request<FashionRecommendation>("/fashion/recommend", { method: "POST", body: JSON.stringify(body) }),
   latestAppearance: () => request<AppearanceAnalysis | null>("/appearance/latest"),
   latestFashion: () => request<FashionRecommendation | null>("/fashion/latest"),
+  tryonConfig: () => request<TryOnConfig>("/tryon/config"),
+  tryonCreate: (form: FormData) => upload<TryOnJob>("/tryon", form),
+  tryonStatus: (id: string) => request<TryOnJob>(`/tryon/${id}`),
+  tryonSave: (id: string) => request<TryOnJob>(`/tryon/${id}/save`, { method: "POST", body: "{}" }),
+  tryonLooks: () => request<TryOnJob[]>("/tryon/looks"),
   logout: () => storage.secureRemove(TOKEN_KEY),
 };
