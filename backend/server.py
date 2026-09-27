@@ -175,16 +175,29 @@ def fitness_calculations(profile: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def extract_json(text: str) -> Optional[Dict[str, Any]]:
+    def _coerce(value: Any) -> Optional[Dict[str, Any]]:
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, list):
+            for item in value:
+                coerced = _coerce(item)
+                if coerced is not None:
+                    return coerced
+        return None
+
+    if not text:
+        return None
     try:
-        return json.loads(text)
+        return _coerce(json.loads(text))
     except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if not match:
-            return None
+        pass
+    match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+    if match:
         try:
-            return json.loads(match.group(0))
+            return _coerce(json.loads(match.group(0)))
         except json.JSONDecodeError:
-            return None
+            pass
+    return None
 
 
 async def run_ai(prompt: str, image_base64: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -240,14 +253,30 @@ def appearance_demo(profile: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def sanitize_appearance(data: Dict[str, Any], profile: Dict[str, Any]) -> Dict[str, Any]:
+def sanitize_appearance(data: Any, profile: Dict[str, Any]) -> Dict[str, Any]:
     fallback = appearance_demo(profile)
+    if not isinstance(data, dict):
+        data = {}
     merged = {**fallback, **{key: value for key, value in data.items() if key in fallback}}
     concerns = merged.get("visible_concerns", fallback["visible_concerns"])
-    if not isinstance(concerns, list):
-        concerns = [str(concerns)]
+    if isinstance(concerns, str):
+        concerns = [concerns]
+    elif not isinstance(concerns, list):
+        concerns = fallback["visible_concerns"]
     unsafe = re.compile(r"\b(acne|eczema|rosacea|dermatitis)\b", flags=re.IGNORECASE)
-    merged["visible_concerns"] = [unsafe.sub("visible blemishes", str(item)) for item in concerns[:4]]
+    merged["visible_concerns"] = [unsafe.sub("visible blemishes", str(item)) for item in concerns[:4] if item]
+    care = merged.get("care", fallback["care"])
+    if not isinstance(care, list) or not care:
+        care = fallback["care"]
+    clean_care: List[Dict[str, str]] = []
+    for item in care[:3]:
+        if isinstance(item, dict):
+            clean_care.append({"title": str(item.get("title") or "Skincare"), "detail": str(item.get("detail") or "Everyday care")})
+        else:
+            clean_care.append({"title": str(item), "detail": "Everyday care"})
+    merged["care"] = clean_care
+    for key in ("face_shape", "skin_type", "hair_texture", "hair_thickness", "hair_length"):
+        merged[key] = str(merged.get(key) or fallback[key])
     return merged
 
 
@@ -353,11 +382,23 @@ async def analyze_appearance(payload: AppearanceInput, user: Dict[str, Any] = De
         "hair_texture, hair_thickness, hair_length, visible_concerns (array), care (array of title/detail). "
         "Only describe visible appearance observations; do not diagnose."
     )
-    result = await run_ai(prompt, payload.image_base64)
-    mode = "AI" if result else "DEMO MODE"
-    analysis = sanitize_appearance(result or {}, profile)
+    try:
+        result = await run_ai(prompt, payload.image_base64)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("appearance AI call failed: %s", exc)
+        result = None
+    mode = "AI" if isinstance(result, dict) else "DEMO MODE"
+    try:
+        analysis = sanitize_appearance(result, profile)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("appearance sanitization failed: %s", exc)
+        mode = "DEMO MODE"
+        analysis = sanitize_appearance({}, profile)
     record = {"id": str(uuid.uuid4()), "user_id": user["id"], "mode": mode, **analysis, "created_at": now_iso()}
-    await db.appearance_analyses.insert_one(record)
+    try:
+        await db.appearance_analyses.insert_one(dict(record))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("appearance persistence failed: %s", exc)
     return {key: record[key] for key in record if key not in {"user_id", "_id"}}
 
 
@@ -371,20 +412,36 @@ async def hairstyle(payload: HairstyleInput, user: Dict[str, Any] = Depends(curr
     profile = profile_with_defaults(await get_profile(user["id"]))
     prompt = (
         f"Profile: {json.dumps(profile)}. AI suggests Long layered flow. User preference: {payload.preference}. "
-        "Return JSON with suggestion, preference, result, explanation. User preference must control result."
+        "Return JSON with keys suggestion, preference, result, explanation. User preference must control result."
     )
-    result = await run_ai(prompt)
-    mode = "AI" if result else "DEMO MODE"
-    if not result:
-        preference = payload.preference.lower()
-        final = "Customized Long Wolf Cut" if "wolf" in preference else f"Personalized {payload.preference[:36]}"
-        result = {
-            "suggestion": "Long layered flow",
-            "preference": payload.preference,
-            "result": final,
-            "explanation": "Your preference leads the cut while keeping the length and movement VYBE suggested.",
-        }
-    await db.profiles.update_one({"user_id": user["id"]}, {"$set": {"hairstyle_preference": payload.preference, "hairstyle_result": result.get("result", ""), "updated_at": now_iso()}})
+    try:
+        ai_result = await run_ai(prompt)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hairstyle AI call failed: %s", exc)
+        ai_result = None
+    mode = "AI" if isinstance(ai_result, dict) else "DEMO MODE"
+    preference_lower = payload.preference.lower()
+    default_final = "Customized Long Wolf Cut" if "wolf" in preference_lower else f"Personalized {payload.preference[:36]}"
+    fallback = {
+        "suggestion": "Long layered flow",
+        "preference": payload.preference,
+        "result": default_final,
+        "explanation": "Your preference leads the cut while keeping the length and movement VYBE suggested.",
+    }
+    data = ai_result if isinstance(ai_result, dict) else fallback
+    result = {
+        "suggestion": str(data.get("suggestion") or fallback["suggestion"]),
+        "preference": str(data.get("preference") or payload.preference),
+        "result": str(data.get("result") or fallback["result"]),
+        "explanation": str(data.get("explanation") or fallback["explanation"]),
+    }
+    try:
+        await db.profiles.update_one(
+            {"user_id": user["id"]},
+            {"$set": {"hairstyle_preference": payload.preference, "hairstyle_result": result["result"], "updated_at": now_iso()}},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hairstyle persistence failed: %s", exc)
     return {"mode": mode, **result}
 
 
@@ -416,8 +473,10 @@ def fashion_text(value: Any) -> str:
     return str(value or "Personalized recommendation")
 
 
-def normalize_fashion(data: Dict[str, Any], payload: FashionInput, profile: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_fashion(data: Any, payload: FashionInput, profile: Dict[str, Any]) -> Dict[str, Any]:
     fallback = fashion_demo(payload, profile)
+    if not isinstance(data, dict):
+        data = {}
     normalized = {**fallback, **data}
     for key in ("style_match", "occasion", "top", "bottom", "shoes", "accessories", "colors", "fit", "explanation"):
         normalized[key] = fashion_text(normalized.get(key))
@@ -436,14 +495,27 @@ async def fashion(payload: FashionInput, user: Dict[str, Any] = Depends(current_
         f"Occasion: {payload.occasion}. Return JSON with style_match, occasion, top, bottom, shoes, accessories, "
         "colors, fit, signals (fit/color/proportion/style_match), explanation. User preference overrides generic suggestions."
     )
-    result = await run_ai(prompt)
-    mode = "AI" if result else "DEMO MODE"
-    if not result:
-        result = fashion_demo(payload, profile)
-    result = normalize_fashion(result, payload, profile)
-    record = {"id": str(uuid.uuid4()), "user_id": user["id"], "mode": mode, **result, "created_at": now_iso()}
-    await db.fashion_recommendations.insert_one(record)
-    await db.profiles.update_one({"user_id": user["id"]}, {"$set": {"styles": payload.styles, "style_note": payload.style_note, "updated_at": now_iso()}})
+    try:
+        ai_result = await run_ai(prompt)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fashion AI call failed: %s", exc)
+        ai_result = None
+    mode = "AI" if isinstance(ai_result, dict) else "DEMO MODE"
+    try:
+        normalized = normalize_fashion(ai_result, payload, profile)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fashion normalization failed: %s", exc)
+        mode = "DEMO MODE"
+        normalized = normalize_fashion({}, payload, profile)
+    record = {"id": str(uuid.uuid4()), "user_id": user["id"], "mode": mode, **normalized, "created_at": now_iso()}
+    try:
+        await db.fashion_recommendations.insert_one(dict(record))
+        await db.profiles.update_one(
+            {"user_id": user["id"]},
+            {"$set": {"styles": payload.styles, "style_note": payload.style_note, "updated_at": now_iso()}},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fashion persistence failed: %s", exc)
     return {key: value for key, value in record.items() if key not in {"user_id", "_id"}}
 
 
