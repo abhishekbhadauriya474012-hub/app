@@ -192,6 +192,8 @@ export type SkinAnalysisResponse = {
   skin_profile: SkinProfile;
   visible_concerns: string[];
   routine_level: "basic_routine" | "professional_review" | string;
+  skin_analysis_status?: "routine" | "professional_review" | "uncertain" | string;
+  professional_review_recommended?: boolean;
   analysis_notes: string;
   care_routine: CareRoutine;
   recommended_products: Product[];

@@ -451,6 +451,8 @@ def demo_skin_analysis(profile: Optional[Dict[str, Any]] = None) -> Dict[str, An
         },
         "visible_concerns": ["Mild oiliness in T-zone", "Visible pores on nose", "Mild uneven appearance"],
         "routine_level": "basic_routine",
+        "skin_analysis_status": "routine",
+        "professional_review_recommended": False,
         "analysis_notes": "Skin exhibits healthy hydration with slight T-zone shine and balanced barrier characteristics.",
         "care_routine": {
             "am": [
@@ -528,6 +530,25 @@ def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict
         else:
             routine_level = "basic_routine"
 
+    # Skin analysis decision flow status: routine | professional_review | uncertain
+    raw_status = str(raw.get("skin_analysis_status") or "").lower().strip()
+    if raw_status in ("routine", "professional_review", "uncertain"):
+        skin_analysis_status = raw_status
+    elif detected_st.lower() == "uncertain" or conf < 0.50:
+        skin_analysis_status = "uncertain"
+    elif routine_level == "professional_review" or any(
+        kw in skin_profile["redness"].lower() or kw in " ".join(concerns).lower()
+        for kw in ("notable", "severe", "persistent redness", "marked irritation", "unclear skin change")
+    ):
+        skin_analysis_status = "professional_review"
+    else:
+        skin_analysis_status = "routine"
+
+    professional_review_recommended = (skin_analysis_status == "professional_review")
+
+    if skin_analysis_status == "uncertain":
+        skin_profile["skin_type"] = "Uncertain"
+
     analysis_notes = scrub_medical_terms(str(raw.get("analysis_notes") or fallback["analysis_notes"]))
 
     # Care routine structure
@@ -562,6 +583,8 @@ def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict
         "skin_profile": skin_profile,
         "visible_concerns": concerns,
         "routine_level": routine_level,
+        "skin_analysis_status": skin_analysis_status,
+        "professional_review_recommended": professional_review_recommended,
         "analysis_notes": analysis_notes,
         "care_routine": care_routine,
     }
@@ -585,9 +608,11 @@ async def run_skin_intelligence(
         "CRITICAL SAFETY & MEDICAL RULES:\n"
         "1. STRICT NON-DIAGNOSTIC LANGUAGE: Never diagnose medical skin conditions (do not use terms like acne, eczema, rosacea, dermatitis, melasma, psoriasis). Use cosmetic observations like 'visible blemishes', 'visible redness', 'visible pores', 'uneven tone appearance'.\n"
         "2. NO PRESCRIPTION DRUGS: Never recommend prescription drugs (no Tretinoin, Accutane, Clindamycin, Steroids, Hydroquinone). Recommend only gentle over-the-counter ingredients (Niacinamide, Salicylic Acid, Hyaluronic Acid, Ceramides, Vitamin C, SPF).\n"
-        "3. UNCERTAINTY: If lighting is dim, blurry, or ambiguous, return skin_type 'Uncertain' and confidence < 0.5 with a note advising natural diffused lighting.\n"
-        "4. ROUTINE LEVEL: Set routine_level to 'basic_routine' for everyday skin. If the image exhibits notable redness, severe dryness, or persistent irritation, set routine_level to 'professional_review'.\n"
-        "5. Return strictly valid JSON adhering to the requested schema."
+        "3. DECISION FLOW & CLASSIFICATION:\n"
+        "   - 'routine': Normal/routine cosmetic skin (combination, oily, dry, normal, pores, mild shine). Set routine_level='basic_routine' and skin_analysis_status='routine'.\n"
+        "   - 'professional_review': Noticeable/significant visible concern (notable redness, marked irritation, severe dryness, persistent sensitivity). Set routine_level='professional_review' and skin_analysis_status='professional_review'.\n"
+        "   - 'uncertain': Dim lighting, blur, low contrast, or unclear face visibility. Set skin_type='Uncertain', confidence < 0.50, and skin_analysis_status='uncertain'.\n"
+        "4. Return strictly valid JSON adhering to the requested schema."
     )
 
     prompt = (
@@ -608,6 +633,7 @@ async def run_skin_intelligence(
         "  },\n"
         '  "visible_concerns": ["concern 1", "concern 2"],\n'
         '  "routine_level": "basic_routine" | "professional_review",\n'
+        '  "skin_analysis_status": "routine" | "professional_review" | "uncertain",\n'
         '  "analysis_notes": "Cosmetic observation summary",\n'
         '  "care_routine": {\n'
         '    "am": [{"step": "Cleanser", "title": "...", "detail": "..."}],\n'

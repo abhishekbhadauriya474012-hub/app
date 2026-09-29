@@ -455,6 +455,7 @@ async def test_dermatologist_search_gps():
     first = res["results"][0]
     assert "distance_km" in first
     assert first["distance_km"] <= 5.0  # Bandra clinic should be near 0-5 km
+    assert "Mumbai" in first.get("city", "")
 
 
 @pytest.mark.asyncio
@@ -464,6 +465,90 @@ async def test_dermatologist_search_city_query():
     assert res["count"] > 0
     names = [c["name"] for c in res["results"]]
     assert any("Cutis" in n or "Oliva" in n or "Bengaluru" in c.get("city", "") for n, c in zip(names, res["results"]))
+
+
+@pytest.mark.asyncio
+async def test_dermatologist_search_gwalior_city():
+    service = get_dermatologist_service()
+    res = await service.search_nearby(query="Gwalior")
+    assert res["count"] >= 2
+    names = [c["name"] for c in res["results"]]
+    assert any("Grover" in n for n in names)
+    assert any("Advanced Derma Care" in n for n in names)
+    # Ensure NO Mumbai clinics leaked in
+    for c in res["results"]:
+        assert c.get("city") == "Gwalior"
+
+
+@pytest.mark.asyncio
+async def test_dermatologist_search_gwalior_gps():
+    service = get_dermatologist_service()
+    # Gwalior coordinates (Lashkar / City Centre: ~26.2183, 78.1828)
+    res = await service.search_nearby(lat=26.2183, lng=78.1828, radius_km=25.0)
+    assert res["count"] >= 2
+    for c in res["results"]:
+        assert c.get("city") == "Gwalior"
+        assert c["distance_km"] <= 25.0
+
+
+@pytest.mark.asyncio
+async def test_dermatologist_search_unmatched_query_empty():
+    service = get_dermatologist_service()
+    res = await service.search_nearby(query="NonExistentCity99999")
+    assert res["count"] == 0
+    assert res["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_dermatologist_search_remote_ocean_gps_empty():
+    service = get_dermatologist_service()
+    # Null island / Atlantic Ocean
+    res = await service.search_nearby(lat=0.0, lng=0.0, radius_km=50.0)
+    assert res["count"] == 0
+    assert res["results"] == []
+
+
+def test_skin_classification_routine_status():
+    raw = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "confidence": 0.88,
+            "redness": "Minimal",
+        },
+        "visible_concerns": ["Slight shine", "Minor visible texture"],
+        "routine_level": "basic_routine",
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "routine"
+    assert sanitized["professional_review_recommended"] is False
+
+
+def test_skin_classification_professional_review_status():
+    raw = {
+        "skin_profile": {
+            "skin_type": "Sensitive",
+            "confidence": 0.90,
+            "redness": "Notable flushing across cheeks",
+        },
+        "visible_concerns": ["Persistent redness", "Marked irritation"],
+        "routine_level": "professional_review",
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "professional_review"
+    assert sanitized["professional_review_recommended"] is True
+
+
+def test_skin_classification_uncertain_status():
+    raw = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "confidence": 0.35,  # Low confidence
+        },
+        "visible_concerns": ["Low contrast image"],
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "uncertain"
+    assert sanitized["professional_review_recommended"] is False
 
 
 @pytest.mark.asyncio

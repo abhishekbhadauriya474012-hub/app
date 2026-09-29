@@ -1730,26 +1730,41 @@ function AppearanceScreen({ profile }: { profile: Profile }) {
     try {
       let lat: number | undefined;
       let lng: number | undefined;
-      if (useGps && typeof navigator !== "undefined" && navigator.geolocation) {
-        try {
-          const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 3500 });
-          });
-          lat = pos.coords.latitude;
-          lng = pos.coords.longitude;
-        } catch (e) {
-          // Fallback gracefully without throwing
+      let query: string | undefined = cityQuery.trim() || undefined;
+
+      if (useGps) {
+        query = undefined;
+        if (typeof navigator !== "undefined" && navigator.geolocation) {
+          try {
+            const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+              navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 4000, enableHighAccuracy: true });
+            });
+            lat = pos.coords.latitude;
+            lng = pos.coords.longitude;
+          } catch (e) {
+            setDermMessage("GPS location access was unavailable. Please search by entering your city name below.");
+            setSearchingDerm(false);
+            return;
+          }
+        } else {
+          setDermMessage("Geolocation is not supported on this device. Please search by entering your city name below.");
+          setSearchingDerm(false);
+          return;
         }
       }
+
       const res = await api.getNearbyDermatologists({
         lat,
         lng,
-        query: cityQuery.trim() || undefined,
-        radius_km: 15,
+        query,
+        radius_km: 25,
       });
       setDermatologists(res.results || []);
       setDermDisclaimer(res.disclaimer || "");
       setHasSearchedDerm(true);
+      if (!res.results || res.results.length === 0) {
+        setDermMessage("No verified clinics found for this location. Try searching a nearby major city.");
+      }
     } catch (err) {
       setDermMessage(err instanceof Error ? err.message : "Could not find nearby clinics. Please search by city name.");
     } finally {
@@ -1803,8 +1818,16 @@ function AppearanceScreen({ profile }: { profile: Profile }) {
   const displayImageUri = look ? (look.image_base64 || mediaUrl(look.image_url)) : null;
 
   const sp = analysis?.skin_profile;
-  const isUncertain = sp?.skin_type === "Uncertain" || (sp?.confidence !== undefined && sp.confidence < 0.5);
-  const isProfessionalReview = analysis?.routine_level === "professional_review";
+  const status = analysis?.skin_analysis_status || (
+    sp?.skin_type === "Uncertain" || (sp?.confidence !== undefined && sp.confidence < 0.5)
+      ? "uncertain"
+      : (analysis?.professional_review_recommended || analysis?.routine_level === "professional_review")
+      ? "professional_review"
+      : "routine"
+  );
+  const isUncertain = status === "uncertain";
+  const isProfessionalReview = status === "professional_review";
+  const isRoutine = status === "routine";
 
   return <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
     <Header profile={profile} title="SKIN & APPEARANCE AI" />
@@ -1822,7 +1845,7 @@ function AppearanceScreen({ profile }: { profile: Profile }) {
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={[styles.smallText, { fontWeight: "800", color: colors.onSurface }]}>Medical Safety & Cosmetic Scope Notice</Text>
           <Text style={styles.smallText}>
-            VYBE provides cosmetic skin appearance observations and skincare product curation for educational purposes only. VYBE does not provide medical diagnosis, treatment, or prescription advice. Always consult a board-certified dermatologist for skin health concerns.
+            VYBE provides cosmetic skin appearance observations and skincare product curation for educational purposes only. VYBE does not provide medical diagnosis, treatment, or prescription advice. Always consult a qualified dermatologist for skin health concerns.
           </Text>
         </View>
       </View>
@@ -1888,13 +1911,25 @@ function AppearanceScreen({ profile }: { profile: Profile }) {
         </View>
 
         {isUncertain ? (
-          <View style={[styles.banner, { borderColor: colors.warning, backgroundColor: colors.surfaceTertiary, marginVertical: 8 }]}>
+          <View style={[styles.banner, { borderColor: colors.warning, backgroundColor: colors.surfaceTertiary, marginVertical: 8, gap: 10 }]} testID="skin-uncertain-card">
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Ionicons name="sunny-outline" size={18} color={colors.warning} />
-              <Text style={[styles.smallText, { color: colors.warning, fontWeight: "700", flex: 1 }]}>
-                Lighting warning: Image contrast was low or ambiguous. For best accuracy, retake in bright diffused daylight.
-              </Text>
+              <Ionicons name="sunny-outline" size={20} color={colors.warning} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.body, { color: colors.warning, fontWeight: "900" }]}>
+                  Skin Analysis Uncertain
+                </Text>
+                <Text style={[styles.smallText, { marginTop: 2 }]}>
+                  Image contrast was low, blurred, or lighting was ambiguous. For the most accurate cosmetic assessment, please retake your photo in bright, diffused natural daylight.
+                </Text>
+              </View>
             </View>
+            <Button
+              label="Retake Photo (Natural Daylight)"
+              onPress={pick}
+              secondary
+              icon="camera-reverse-outline"
+              testID="skin-retake-photo-button"
+            />
           </View>
         ) : null}
 
@@ -2213,120 +2248,135 @@ function AppearanceScreen({ profile }: { profile: Profile }) {
       ) : null}
     </View>
 
-    {/* DERMATOLOGIST ESCALATION / CLINIC FINDER */}
-    <View style={[styles.card, isProfessionalReview && { borderColor: colors.brandPrimary }]} testID="dermatologist-finder-card">
-      <SectionTitle title="Find Dermatologists Near Me" action="Board-Certified" />
-      <Text style={styles.subtitle}>
-        Connect with licensed clinical dermatologists for medical skin concerns, persistent redness, or in-person treatments.
-      </Text>
+    {/* DERMATOLOGIST ESCALATION / CLINIC FINDER (ON-DEMAND ONLY FOR SIGNIFICANT CONCERNS) */}
+    {analysis && isProfessionalReview ? (
+      <View style={[styles.card, { borderColor: colors.brandPrimary }]} testID="dermatologist-finder-card">
+        <SectionTitle title="Consider a Professional Review" action="Dermatology Finder" />
+        <Text style={styles.subtitle}>
+          Your skin scan detected noticeable redness or irritation characteristics. We recommend consulting a licensed, qualified dermatologist for in-person evaluation before introducing active cosmetic treatments.
+        </Text>
 
-      <View style={{ marginTop: 12, gap: 10 }}>
-        <Button
-          label={searchingDerm ? "Locating nearby clinics..." : "📍 Find Dermatologists (Current Location)"}
-          onPress={() => searchDermatologists(true)}
-          loading={searchingDerm}
-          icon="location"
-          testID="dermatologist-gps-button"
-        />
+        <View style={{ marginTop: 12, gap: 10 }}>
+          <Button
+            label={searchingDerm ? "Locating nearby clinics..." : "📍 Find Dermatologists Near Me"}
+            onPress={() => searchDermatologists(true)}
+            loading={searchingDerm}
+            icon="location"
+            testID="dermatologist-gps-button"
+          />
 
-        {/* Manual City / Area Search */}
-        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-          <View style={{ flex: 1 }}>
-            <TextInput
-              value={cityQuery}
-              onChangeText={setCityQuery}
-              placeholder="Or enter city / area (e.g. Mumbai, Bengaluru)"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              testID="dermatologist-city-input"
+          {/* Manual City / Area Search */}
+          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+            <View style={{ flex: 1 }}>
+              <TextInput
+                value={cityQuery}
+                onChangeText={setCityQuery}
+                placeholder="Or enter city / area (e.g. Gwalior, Mumbai)"
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+                testID="dermatologist-city-input"
+              />
+            </View>
+            <Button
+              label="Search"
+              onPress={() => searchDermatologists(false)}
+              secondary
+              loading={searchingDerm}
+              icon="search"
+              testID="dermatologist-search-button"
             />
           </View>
-          <Button
-            label="Search"
-            onPress={() => searchDermatologists(false)}
-            secondary
-            loading={searchingDerm}
-            icon="search"
-            testID="dermatologist-search-button"
-          />
+
+          <Text style={[styles.smallText, { color: colors.muted }]}>
+            🔒 Privacy Notice: Location coordinates are used solely on-demand to calculate clinic distance and are never stored or sent to AI.
+          </Text>
         </View>
 
-        <Text style={[styles.smallText, { color: colors.muted }]}>
-          🔒 Privacy Notice: Location coordinates are used solely on-demand to calculate clinic distance and are never stored or sent to AI.
-        </Text>
-      </View>
+        {dermMessage ? (
+          <View style={[styles.banner, { marginTop: 10 }]}>
+            <Text style={styles.bannerText}>{dermMessage}</Text>
+          </View>
+        ) : null}
 
-      {dermMessage ? (
-        <View style={[styles.banner, { marginTop: 10 }]}>
-          <Text style={styles.bannerText}>{dermMessage}</Text>
-        </View>
-      ) : null}
+        {/* Empty State when searched but 0 results */}
+        {hasSearchedDerm && dermatologists.length === 0 ? (
+          <View style={{ marginTop: 14, padding: 14, borderRadius: 14, backgroundColor: colors.surfaceTertiary, alignItems: "center", gap: 6 }}>
+            <Ionicons name="location-outline" size={24} color={colors.muted} />
+            <Text style={[styles.body, { fontWeight: "800", color: colors.onSurface, textAlign: "center" }]}>
+              No verified clinics found for this location
+            </Text>
+            <Text style={[styles.smallText, { textAlign: "center" }]}>
+              Try searching a nearby major city (e.g. Gwalior, Mumbai, Bengaluru, Delhi, Pune).
+            </Text>
+          </View>
+        ) : null}
 
-      {/* Clinic Results */}
-      {hasSearchedDerm && dermatologists.length > 0 ? (
-        <View style={{ marginTop: 14, gap: 12 }}>
-          <Text style={[styles.label, { color: colors.onSurface }]}>Verified Dermatology Clinics ({dermatologists.length})</Text>
-          {dermatologists.map((clinic) => (
-            <View
-              key={clinic.id}
-              style={{
-                padding: 14,
-                borderRadius: 16,
-                backgroundColor: colors.surfaceTertiary,
-                borderWidth: 1,
-                borderColor: colors.border,
-                gap: 6,
-              }}
-            >
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.body, { fontWeight: "900", color: colors.onSurface }]}>{clinic.name}</Text>
-                  {clinic.doctor_name ? (
-                    <Text style={[styles.smallText, { color: colors.brandPrimary, fontWeight: "700" }]}>{clinic.doctor_name}</Text>
+        {/* Clinic Results */}
+        {hasSearchedDerm && dermatologists.length > 0 ? (
+          <View style={{ marginTop: 14, gap: 12 }}>
+            <Text style={[styles.label, { color: colors.onSurface }]}>Verified Dermatology Clinics ({dermatologists.length})</Text>
+            {dermatologists.map((clinic) => (
+              <View
+                key={clinic.id}
+                style={{
+                  padding: 14,
+                  borderRadius: 16,
+                  backgroundColor: colors.surfaceTertiary,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  gap: 6,
+                }}
+              >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.body, { fontWeight: "900", color: colors.onSurface }]}>{clinic.name}</Text>
+                    {clinic.doctor_name ? (
+                      <Text style={[styles.smallText, { color: colors.brandPrimary, fontWeight: "700" }]}>{clinic.doctor_name}</Text>
+                    ) : null}
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    <Ionicons name="star" size={15} color={colors.warning} />
+                    <Text style={[styles.smallText, { fontWeight: "900", color: colors.onSurface }]}>{clinic.rating}</Text>
+                    <Text style={[styles.smallText, { color: colors.muted }]}>({clinic.review_count})</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.smallText}>📍 {clinic.address}</Text>
+
+                {clinic.distance_km !== undefined ? (
+                  <Text style={[styles.smallText, { color: colors.brandSecondary, fontWeight: "800" }]}>
+                    🚗 ~{clinic.distance_km} km away
+                  </Text>
+                ) : null}
+
+                <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+                  {clinic.phone ? (
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        label="Call Clinic"
+                        onPress={() => Linking.openURL(`tel:${clinic.phone}`).catch(() => undefined)}
+                        secondary
+                        icon="call-outline"
+                      />
+                    </View>
+                  ) : null}
+                  {clinic.website ? (
+                    <View style={{ flex: 1 }}>
+                      <Button
+                        label="Website / Directions"
+                        onPress={() => Linking.openURL(clinic.website || "").catch(() => undefined)}
+                        secondary
+                        icon="navigate-outline"
+                      />
+                    </View>
                   ) : null}
                 </View>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Ionicons name="star" size={15} color={colors.warning} />
-                  <Text style={[styles.smallText, { fontWeight: "900", color: colors.onSurface }]}>{clinic.rating}</Text>
-                  <Text style={[styles.smallText, { color: colors.muted }]}>({clinic.review_count})</Text>
-                </View>
               </View>
-
-              <Text style={styles.smallText}>📍 {clinic.address}</Text>
-
-              {clinic.distance_km !== undefined ? (
-                <Text style={[styles.smallText, { color: colors.brandSecondary, fontWeight: "800" }]}>
-                  🚗 ~{clinic.distance_km} km away
-                </Text>
-              ) : null}
-
-              <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
-                {clinic.phone ? (
-                  <View style={{ flex: 1 }}>
-                    <Button
-                      label="Call Clinic"
-                      onPress={() => Linking.openURL(`tel:${clinic.phone}`).catch(() => undefined)}
-                      secondary
-                      icon="call-outline"
-                    />
-                  </View>
-                ) : null}
-                {clinic.website ? (
-                  <View style={{ flex: 1 }}>
-                    <Button
-                      label="Website / Directions"
-                      onPress={() => Linking.openURL(clinic.website || "").catch(() => undefined)}
-                      secondary
-                      icon="navigate-outline"
-                    />
-                  </View>
-                ) : null}
-              </View>
-            </View>
-          ))}
-        </View>
-      ) : null}
-    </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    ) : null}
 
     {/* VISUAL HAIRSTYLE GENERATOR SECTION */}
     <View style={styles.card}>

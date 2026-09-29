@@ -426,7 +426,7 @@ async def reset_personalization_data(*args: Any, **kwargs: Any) -> Dict[str, Any
     }
 
     profiles_coll = getattr(db, "profiles", None)
-    if profiles_coll and hasattr(profiles_coll, "update_one"):
+    if profiles_coll is not None and hasattr(profiles_coll, "update_one"):
         up_res = profiles_coll.update_one({"user_id": user_id}, {"$set": reset_fields}, upsert=True)
         if asyncio.iscoroutine(up_res) or hasattr(up_res, "__await__"):
             await up_res

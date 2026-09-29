@@ -769,6 +769,9 @@ async def _process_face_skin_analysis(image_base64: Optional[str], user_id: str)
     hair_thickness = (raw_ai_result.get("hair_thickness") if isinstance(raw_ai_result, dict) else None) or profile.get("hair_thickness") or "Thick"
     hair_length = (raw_ai_result.get("hair_length") if isinstance(raw_ai_result, dict) else None) or profile.get("hair_length") or "Long"
 
+    status_val = skin_data.get("skin_analysis_status", "routine")
+    review_recommended = bool(skin_data.get("professional_review_recommended", status_val == "professional_review"))
+
     record = {
         "id": str(uuid.uuid4()),
         "user_id": user_id,
@@ -776,6 +779,8 @@ async def _process_face_skin_analysis(image_base64: Optional[str], user_id: str)
         "skin_profile": skin_data["skin_profile"],
         "visible_concerns": skin_data["visible_concerns"],
         "routine_level": skin_data["routine_level"],
+        "skin_analysis_status": status_val,
+        "professional_review_recommended": review_recommended,
         "analysis_notes": skin_data["analysis_notes"],
         "care_routine": skin_data["care_routine"],
         "recommended_products": recommended_products,
@@ -867,6 +872,8 @@ async def get_user_skin_profile(user: Dict[str, Any] = Depends(current_user)) ->
             "skin_profile": demo["skin_profile"],
             "visible_concerns": demo["visible_concerns"],
             "routine_level": demo["routine_level"],
+            "skin_analysis_status": demo.get("skin_analysis_status", "routine"),
+            "professional_review_recommended": demo.get("professional_review_recommended", False),
             "analysis_notes": demo["analysis_notes"],
             "care_routine": demo["care_routine"],
             "recommended_products": recs,
@@ -949,7 +956,7 @@ async def get_nearby_dermatologists(
     lat: Optional[float] = Query(None, ge=-90, le=90),
     lng: Optional[float] = Query(None, ge=-180, le=180),
     query: Optional[str] = Query(None, max_length=100),
-    radius_km: float = Query(15.0, ge=1.0, le=100.0),
+    radius_km: float = Query(25.0, ge=1.0, le=100.0),
     user: Dict[str, Any] = Depends(current_user),
 ) -> Dict[str, Any]:
     service = get_dermatologist_service()

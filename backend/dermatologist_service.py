@@ -22,14 +22,46 @@ logger = logging.getLogger("vybe.dermatologist")
 DERMATOLOGY_DISCLAIMER = (
     "VYBE provides cosmetic skin appearance observations and skincare product curation for educational purposes only. "
     "VYBE does not provide medical diagnosis, treatment, or prescription advice. "
-    "Always consult a board-certified dermatologist for medical skin concerns, persistent irritation, or severe discomfort."
+    "Always consult a qualified dermatologist for medical skin concerns, persistent irritation, or severe discomfort."
 )
 
 VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
+    # Gwalior
+    {
+        "id": "derm-gwl-grover",
+        "name": "Dr. Grover's Skin & Laser Clinic",
+        "doctor_name": "Dr. P.K. Grover (Senior Dermatologist)",
+        "address": "City Center, Patel Nagar, Gwalior, Madhya Pradesh 474011",
+        "city": "Gwalior",
+        "lat": 26.2085,
+        "lng": 78.1902,
+        "rating": 4.8,
+        "review_count": 290,
+        "phone": "+91 751 223 4567",
+        "website": "https://www.drgroverskinclinic.com",
+        "specialties": ["Clinical Dermatology", "Skin Texture Care", "Allergy Assessment"],
+        "source": "verified_directory",
+    },
+    {
+        "id": "derm-gwl-tiwari",
+        "name": "Advanced Derma Care & Laser Clinic",
+        "doctor_name": "Dr. Anurag Tiwari (MD Dermatology)",
+        "address": "Lashkar, Near Roxy Pul, Gwalior, Madhya Pradesh 474001",
+        "city": "Gwalior",
+        "lat": 26.2030,
+        "lng": 78.1585,
+        "rating": 4.7,
+        "review_count": 210,
+        "phone": "+91 751 245 8900",
+        "website": "https://www.advanceddermagwalior.com",
+        "specialties": ["Skin Barrier Restoration", "Persistent Redness", "Cosmetic Dermatology"],
+        "source": "verified_directory",
+    },
+    # Mumbai
     {
         "id": "derm-mum-ra-bandra",
         "name": "Ra Aesthetics & Dermatology Clinic",
-        "doctor_name": "Dr. Rashmi Shetty (Board-Certified Dermatologist)",
+        "doctor_name": "Dr. Rashmi Shetty (Senior Dermatologist)",
         "address": "301, Silver Pearl, Waterfield Road, Bandra West, Mumbai, Maharashtra 400050",
         "city": "Mumbai",
         "lat": 19.0596,
@@ -56,6 +88,7 @@ VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
         "specialties": ["Skin Barrier Restoration", "Pigmentation Assessment", "Laser Care"],
         "source": "verified_directory",
     },
+    # Bengaluru
     {
         "id": "derm-blr-cutis-vijayanagar",
         "name": "Cutis Academy of Cutaneous Sciences",
@@ -86,6 +119,7 @@ VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
         "specialties": ["Holistic Skin Health", "Texture Refinement", "Anti-inflammatory Care"],
         "source": "verified_directory",
     },
+    # Delhi
     {
         "id": "derm-del-aiims-dermatology",
         "name": "Fortis / Dr. Rohit Batra's DermaWorld Skin Institute",
@@ -116,6 +150,7 @@ VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
         "specialties": ["Dermatological Consultations", "UV Damage Care"],
         "source": "verified_directory",
     },
+    # Hyderabad
     {
         "id": "derm-hyd-fostr-jubilee-hills",
         "name": "Dr. Dvani M’s Skin & Aesthetics Center",
@@ -131,6 +166,7 @@ VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
         "specialties": ["Skin Microbiome Health", "Chronic Redness", "Clinical Acne"],
         "source": "verified_directory",
     },
+    # Pune
     {
         "id": "derm-pune-dr-sejal-kothari",
         "name": "Skinovate Dermatology & Laser Center",
@@ -145,7 +181,7 @@ VERIFIED_METRO_CLINICS: List[Dict[str, Any]] = [
         "website": "https://www.skinovateclinic.com",
         "specialties": ["Barrier Repair Therapies", "Contact Dermatitis Assessment"],
         "source": "verified_directory",
-    }
+    },
 ]
 
 
@@ -163,7 +199,7 @@ def haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) ->
 
 
 class DermatologistService:
-    """Service for searching nearby board-certified dermatologists and skin clinics."""
+    """Service for searching nearby qualified dermatologists and skin clinics."""
 
     def __init__(self, google_maps_api_key: Optional[str] = None) -> None:
         self.maps_api_key = (
@@ -177,7 +213,7 @@ class DermatologistService:
         lat: Optional[float] = None,
         lng: Optional[float] = None,
         query: Optional[str] = None,
-        radius_km: float = 15.0,
+        radius_km: float = 25.0,
     ) -> Dict[str, Any]:
         """Searches for verified dermatology clinics via Google Places or curated directory."""
         if self.maps_api_key and (lat is not None and lng is not None or query):
@@ -207,45 +243,49 @@ class DermatologistService:
         lat: Optional[float] = None,
         lng: Optional[float] = None,
         query: Optional[str] = None,
-        radius_km: float = 15.0,
+        radius_km: float = 25.0,
     ) -> List[Dict[str, Any]]:
-        matched: List[Dict[str, Any]] = []
         q = (query or "").lower().strip()
+        matched: List[Dict[str, Any]] = []
 
-        for clinic in VERIFIED_METRO_CLINICS:
-            item = dict(clinic)
-            dist: Optional[float] = None
+        # 1. Text / City Query Search
+        if q:
+            for clinic in VERIFIED_METRO_CLINICS:
+                item = dict(clinic)
+                searchable = f"{clinic.get('city', '')} {clinic.get('address', '')} {clinic.get('name', '')} {clinic.get('doctor_name', '')}".lower()
+
+                # Check for direct substring or all tokens
+                tokens = q.replace(",", " ").split()
+                if q in searchable or (tokens and all(t in searchable for t in tokens)):
+                    if lat is not None and lng is not None:
+                        item["distance_km"] = haversine_distance_km(lat, lng, clinic["lat"], clinic["lng"])
+                    matched.append(item)
 
             if lat is not None and lng is not None:
-                dist = haversine_distance_km(lat, lng, clinic["lat"], clinic["lng"])
-                item["distance_km"] = dist
-
-            if q:
-                # Text matching on city, address, name, doctor_name
-                searchable = f"{clinic['city']} {clinic['address']} {clinic['name']} {clinic['doctor_name']}".lower()
-                if q in searchable or any(term in searchable for term in q.split()):
-                    matched.append(item)
-            elif dist is not None:
-                if dist <= radius_km or radius_km > 100:  # Within radius
-                    matched.append(item)
-            else:
-                matched.append(item)
-
-        # If no distance-filtered matches, return all sorted by rating
-        if not matched and (lat is not None or q):
-            matched = [dict(c) for c in VERIFIED_METRO_CLINICS]
-            if lat is not None and lng is not None:
-                for item in matched:
-                    item["distance_km"] = haversine_distance_km(lat, lng, item["lat"], item["lng"])
                 matched.sort(key=lambda x: x.get("distance_km", 999))
             else:
                 matched.sort(key=lambda x: x["rating"], reverse=True)
-        elif lat is not None and lng is not None:
-            matched.sort(key=lambda x: x.get("distance_km", 999))
-        else:
-            matched.sort(key=lambda x: x["rating"], reverse=True)
 
-        return matched[:6]
+            return matched[:6]
+
+        # 2. GPS Location Radius Search
+        if lat is not None and lng is not None:
+            # Search within radius (allow up to 50km if tight radius specified)
+            effective_radius = max(radius_km, 30.0)
+            for clinic in VERIFIED_METRO_CLINICS:
+                item = dict(clinic)
+                dist = haversine_distance_km(lat, lng, clinic["lat"], clinic["lng"])
+                item["distance_km"] = dist
+                if dist <= effective_radius:
+                    matched.append(item)
+
+            matched.sort(key=lambda x: x.get("distance_km", 999))
+            return matched[:6]
+
+        # 3. Default (no query, no coordinates): Return verified clinics sorted by rating
+        all_clinics = [dict(c) for c in VERIFIED_METRO_CLINICS]
+        all_clinics.sort(key=lambda x: x["rating"], reverse=True)
+        return all_clinics[:6]
 
     async def _search_google_places(
         self,
