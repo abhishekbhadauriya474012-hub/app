@@ -23,8 +23,13 @@ import httpx
 
 logger = logging.getLogger("vybe.tryon")
 
-DECART_BASE_URL = "https://api.decart.ai"
-LUCY_MODEL = "lucy-2.1"
+DECART_BASE_URL = os.getenv("DECART_BASE_URL", "https://api.decart.ai")
+LUCY_MODEL = os.getenv("DECART_LUCY_MODEL", "lucy-2.1")
+DEFAULT_RESOLUTION = os.getenv("DECART_RESOLUTION", "720p")
+DEFAULT_ENHANCE_PROMPT = os.getenv("DECART_ENHANCE_PROMPT", "true")
+DEFAULT_TIMEOUT_SECONDS = float(os.getenv("DECART_TIMEOUT_SECONDS", "180"))
+DEFAULT_MAX_RETRIES = int(os.getenv("DECART_MAX_RETRIES", "3"))
+DEFAULT_RETRY_BACKOFF = float(os.getenv("DECART_RETRY_BACKOFF_SECONDS", "1.0"))
 
 GARMENT_SLOTS = {
     "top": "the current top",
@@ -90,66 +95,187 @@ def build_prompt(preference: str, style_note: str = "", garment_slot: str = "top
     return " ".join(parts)
 
 
+def _safe_error_detail(response: httpx.Response) -> str:
+    """Safely extracts error details from an HTTP response without exposing headers or secrets."""
+    try:
+        data = response.json()
+        if isinstance(data, dict):
+            for k in ("error", "detail", "message", "description"):
+                v = data.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+                if isinstance(v, dict) and "message" in v:
+                    return str(v["message"]).strip()
+    except Exception:
+        pass
+    return f"HTTP {response.status_code}"
+
+
 class DecartLucyProvider:
     name = "decart"
-    model = LUCY_MODEL
     mode = "LUCY"
 
-    def __init__(self, api_key: str, base_url: str = DECART_BASE_URL) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = DECART_BASE_URL,
+        model: str = LUCY_MODEL,
+        resolution: str = DEFAULT_RESOLUTION,
+        enhance_prompt: str = DEFAULT_ENHANCE_PROMPT,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        retry_backoff: float = DEFAULT_RETRY_BACKOFF,
+    ) -> None:
         self._headers = {"X-API-KEY": api_key}
         self._base = base_url.rstrip("/")
+        self.model = model
+        self._resolution = resolution
+        self._enhance_prompt = enhance_prompt
+        self._timeout = timeout
+        self._max_retries = max(1, max_retries)
+        self._retry_backoff = max(0.1, retry_backoff)
 
     async def submit(self, request: TryOnRequest) -> SubmitResult:
         files = {
             "data": (request.video_name, request.video_bytes, request.video_mime),
             "reference_image": (request.garment_name, request.garment_bytes, request.garment_mime),
             "prompt": (None, request.prompt),
-            "resolution": (None, "720p"),
-            "enhance_prompt": (None, "true"),
+            "resolution": (None, self._resolution),
+            "enhance_prompt": (None, self._enhance_prompt),
         }
-        try:
-            async with httpx.AsyncClient(timeout=180) as client:
-                response = await client.post(f"{self._base}/v1/jobs/{LUCY_MODEL}", headers=self._headers, files=files)
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Decart request failed: {exc.__class__.__name__}") from exc
-        if response.status_code in (401, 403):
-            raise ProviderError("Decart rejected the API key (invalid credentials)")
-        if response.status_code >= 400:
-            raise ProviderError(f"Decart returned HTTP {response.status_code}")
-        payload = response.json()
-        job_id = payload.get("job_id") or payload.get("id")
-        if not job_id:
-            raise ProviderError("Decart response did not include a job_id")
-        return SubmitResult(provider_job_id=str(job_id), mode=self.mode, provider=self.name, model=self.model, meta={"status": payload.get("status")})
+        for attempt in range(self._max_retries):
+            try:
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    response = await client.post(
+                        f"{self._base}/v1/jobs/{self.model}",
+                        headers=self._headers,
+                        files=files,
+                    )
+                if response.status_code in (401, 403):
+                    raise ProviderError("Decart rejected the API key (invalid credentials)")
+                if response.status_code == 429:
+                    if attempt < self._max_retries - 1:
+                        await asyncio.sleep(self._retry_backoff * (2 ** attempt))
+                        continue
+                    raise ProviderError("Decart rate limit exceeded. Please wait a moment and try again.")
+                if response.status_code >= 500:
+                    if attempt < self._max_retries - 1:
+                        await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                        continue
+                    detail = _safe_error_detail(response)
+                    raise ProviderError(f"Decart server error ({detail})")
+                if response.status_code >= 400:
+                    detail = _safe_error_detail(response)
+                    raise ProviderError(f"Decart rejected request: {detail}")
+                payload = response.json()
+                job_id = payload.get("job_id") or payload.get("id")
+                if not job_id:
+                    raise ProviderError("Decart response did not include a job_id")
+                return SubmitResult(
+                    provider_job_id=str(job_id),
+                    mode=self.mode,
+                    provider=self.name,
+                    model=self.model,
+                    meta={"status": payload.get("status")},
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.NetworkError) as exc:
+                logger.warning("Decart submit transient error (attempt %d/%d): %s", attempt + 1, self._max_retries, exc.__class__.__name__)
+                if attempt < self._max_retries - 1:
+                    await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                    continue
+                raise ProviderError(f"Decart connection failed after {self._max_retries} attempts: {exc.__class__.__name__}") from exc
+            except ProviderError:
+                raise
+            except Exception as exc:
+                raise ProviderError(f"Decart request unexpected error: {exc.__class__.__name__}") from exc
+        raise ProviderError("Decart submission failed")
 
     async def poll(self, provider_job_id: str) -> ProviderStatus:
-        try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                response = await client.get(f"{self._base}/v1/jobs/{provider_job_id}", headers=self._headers)
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Decart status check failed: {exc.__class__.__name__}") from exc
-        if response.status_code >= 400:
-            raise ProviderError(f"Decart status check returned HTTP {response.status_code}")
-        payload = response.json()
-        raw = str(payload.get("status", "")).lower()
-        if raw == "completed":
-            return ProviderStatus("completed")
-        if raw in {"failed", "error", "cancelled", "canceled"}:
-            return ProviderStatus("failed", error=str(payload.get("error") or payload.get("message") or "Generation failed"))
-        if raw in {"queued", "pending"}:
-            return ProviderStatus("queued")
-        progress = payload.get("progress")
-        return ProviderStatus("processing", progress=float(progress) if isinstance(progress, (int, float)) else None)
+        for attempt in range(self._max_retries):
+            try:
+                async with httpx.AsyncClient(timeout=60) as client:
+                    response = await client.get(
+                        f"{self._base}/v1/jobs/{provider_job_id}",
+                        headers=self._headers,
+                    )
+                if response.status_code in (401, 403):
+                    raise ProviderError("Decart rejected the API key (invalid credentials)")
+                if response.status_code == 404:
+                    raise ProviderError(f"Decart job {provider_job_id} not found")
+                if response.status_code >= 500:
+                    if attempt < self._max_retries - 1:
+                        await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                        continue
+                    raise ProviderError(f"Decart status check returned server error {response.status_code}")
+                if response.status_code >= 400:
+                    detail = _safe_error_detail(response)
+                    raise ProviderError(f"Decart status check error: {detail}")
+                payload = response.json()
+                raw = str(payload.get("status", "")).lower().strip()
+                if raw in {"completed", "succeeded", "done", "success"}:
+                    return ProviderStatus("completed")
+                if raw in {"failed", "error", "cancelled", "canceled", "rejected"}:
+                    err_msg = str(
+                        payload.get("error")
+                        or payload.get("error_message")
+                        or payload.get("detail")
+                        or payload.get("message")
+                        or "Generation failed"
+                    )
+                    return ProviderStatus("failed", error=err_msg)
+                if raw in {"queued", "pending", "waiting"}:
+                    return ProviderStatus("queued")
+                progress = payload.get("progress")
+                prog_val: Optional[float] = None
+                if isinstance(progress, (int, float)):
+                    prog_val = float(progress)
+                    if prog_val > 1.0:
+                        prog_val = prog_val / 100.0  # normalize 0..100 percentage to 0..1 float
+                return ProviderStatus("processing", progress=prog_val)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.NetworkError) as exc:
+                logger.warning("Decart poll transient error (attempt %d/%d): %s", attempt + 1, self._max_retries, exc.__class__.__name__)
+                if attempt < self._max_retries - 1:
+                    await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                    continue
+                raise ProviderError(f"Decart status check connection failed: {exc.__class__.__name__}") from exc
+            except ProviderError:
+                raise
+            except Exception as exc:
+                raise ProviderError(f"Decart status check error: {exc.__class__.__name__}") from exc
+        raise ProviderError("Decart status check failed")
 
     async def fetch_result(self, provider_job_id: str, request: TryOnRequest) -> bytes:
-        try:
-            async with httpx.AsyncClient(timeout=300) as client:
-                response = await client.get(f"{self._base}/v1/jobs/{provider_job_id}/content", headers=self._headers)
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Decart content download failed: {exc.__class__.__name__}") from exc
-        if response.status_code >= 400:
-            raise ProviderError(f"Decart content download returned HTTP {response.status_code}")
-        return response.content
+        for attempt in range(self._max_retries):
+            try:
+                async with httpx.AsyncClient(timeout=300) as client:
+                    response = await client.get(
+                        f"{self._base}/v1/jobs/{provider_job_id}/content",
+                        headers=self._headers,
+                    )
+                if response.status_code in (401, 403):
+                    raise ProviderError("Decart rejected the API key (invalid credentials)")
+                if response.status_code >= 500:
+                    if attempt < self._max_retries - 1:
+                        await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                        continue
+                    raise ProviderError(f"Decart content download returned server error {response.status_code}")
+                if response.status_code >= 400:
+                    detail = _safe_error_detail(response)
+                    raise ProviderError(f"Decart content download error: {detail}")
+                if not response.content:
+                    raise ProviderError("Decart returned empty content payload")
+                return response.content
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.NetworkError) as exc:
+                logger.warning("Decart content download transient error (attempt %d/%d): %s", attempt + 1, self._max_retries, exc.__class__.__name__)
+                if attempt < self._max_retries - 1:
+                    await asyncio.sleep(self._retry_backoff * (attempt + 1))
+                    continue
+                raise ProviderError(f"Decart content download failed: {exc.__class__.__name__}") from exc
+            except ProviderError:
+                raise
+            except Exception as exc:
+                raise ProviderError(f"Decart content download error: {exc.__class__.__name__}") from exc
+        raise ProviderError("Decart content download failed")
 
 
 class DemoTryOnProvider:
@@ -161,8 +287,11 @@ class DemoTryOnProvider:
     model = "demo"
     mode = "DEMO"
 
-    def __init__(self, seconds: float = 4.0) -> None:
-        self._seconds = seconds
+    def __init__(self, seconds: Optional[float] = None) -> None:
+        if seconds is None:
+            self._seconds = float(os.getenv("DEMO_DURATION_SECONDS", "4.0"))
+        else:
+            self._seconds = seconds
         self._started: dict[str, float] = {}
 
     async def submit(self, request: TryOnRequest) -> SubmitResult:

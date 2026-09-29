@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -31,14 +32,16 @@ from tryon_provider import (
 
 logger = logging.getLogger("vybe.tryon")
 
-MAX_VIDEO_BYTES = 50 * 1024 * 1024
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_VIDEO_BYTES = int(os.getenv("TRYON_MAX_VIDEO_MB", "50")) * 1024 * 1024
+MAX_IMAGE_BYTES = int(os.getenv("TRYON_MAX_IMAGE_MB", "10")) * 1024 * 1024
 VIDEO_TYPES = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm"}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 VIDEO_BY_EXT = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
 IMAGE_BY_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-MEDIA_TOKEN_HOURS = 6
-POLL_TIMEOUT_SECONDS = 12 * 60
+MEDIA_TOKEN_HOURS = int(os.getenv("TRYON_MEDIA_TOKEN_HOURS", "6"))
+POLL_TIMEOUT_SECONDS = int(os.getenv("DECART_POLL_TIMEOUT_SECONDS", str(12 * 60)))
+POLL_INTERVAL_LUCY = float(os.getenv("DECART_POLL_INTERVAL_SECONDS", "4.0"))
+POLL_INTERVAL_DEMO = float(os.getenv("DEMO_POLL_INTERVAL_SECONDS", "1.0"))
 USER_FACING_FAILURE = "Virtual try-on couldn't be generated right now. Please try again."
 
 
@@ -75,7 +78,7 @@ async def _read_video(upload: UploadFile) -> tuple[bytes, str, str]:
     if not data:
         raise HTTPException(status_code=400, detail="The video file is empty. Please choose another video.")
     if len(data) > MAX_VIDEO_BYTES:
-        raise HTTPException(status_code=413, detail="Video is too large. Please keep it under 50 MB (about 5–10 seconds).")
+        raise HTTPException(status_code=413, detail=f"Video is too large. Please keep it under {MAX_VIDEO_BYTES // (1024 * 1024)} MB (about 5–10 seconds).")
     if not _sniff_video(data):
         raise HTTPException(status_code=415, detail="This file doesn't look like a valid video. Please upload an MP4, MOV or WebM.")
     return data, mime, f"input{VIDEO_TYPES[mime]}"
@@ -89,7 +92,7 @@ async def _read_garment(upload: UploadFile) -> tuple[bytes, str, str]:
     if not data:
         raise HTTPException(status_code=400, detail="The garment image is empty. Please choose another image.")
     if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail="Garment image is too large. Please keep it under 10 MB.")
+        raise HTTPException(status_code=413, detail=f"Garment image is too large. Please keep it under {MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
     if not _sniff_image(data, mime):
         raise HTTPException(status_code=415, detail="This file doesn't look like a valid image. Please upload a JPG, PNG or WebP.")
     return data, mime, f"garment{IMAGE_TYPES[mime]}"
@@ -102,7 +105,14 @@ def create_tryon_router(
     jwt_secret: str,
 ) -> APIRouter:
     router = APIRouter(prefix="/tryon", tags=["virtual-try-on"])
-    bucket = AsyncIOMotorGridFSBucket(db, bucket_name="tryon_media")
+    _bucket: Optional[AsyncIOMotorGridFSBucket] = None
+
+    def get_bucket() -> AsyncIOMotorGridFSBucket:
+        nonlocal _bucket
+        if _bucket is None:
+            _bucket = AsyncIOMotorGridFSBucket(db, bucket_name="tryon_media")
+        return _bucket
+
     jobs = db.tryon_jobs
 
     def now() -> str:
@@ -141,7 +151,7 @@ def create_tryon_router(
 
     async def run_generation(job_id: str, provider: TryOnProvider, provider_job_id: str, request: TryOnRequest) -> None:
         deadline = asyncio.get_running_loop().time() + POLL_TIMEOUT_SECONDS
-        interval = 1.0 if isinstance(provider, DemoTryOnProvider) else 4.0
+        interval = POLL_INTERVAL_DEMO if isinstance(provider, DemoTryOnProvider) else POLL_INTERVAL_LUCY
         consecutive_errors = 0
         try:
             while True:
@@ -153,21 +163,22 @@ def create_tryon_router(
                     consecutive_errors = 0
                 except ProviderError as exc:
                     consecutive_errors += 1
-                    logger.warning("try-on %s poll error (%s): %s", job_id, consecutive_errors, exc)
-                    if consecutive_errors >= 3:
+                    logger.warning("try-on %s poll error (%s/5): %s", job_id, consecutive_errors, exc)
+                    if consecutive_errors >= 5:
                         await set_job(job_id, status="failed", error=USER_FACING_FAILURE)
                         return
-                    await asyncio.sleep(interval)
+                    await asyncio.sleep(min(interval * (1.5 ** (consecutive_errors - 1)), 15.0))
                     continue
                 if state.status == "completed":
                     data = await provider.fetch_result(provider_job_id, request)
                     result_mime = request.video_mime if isinstance(provider, DemoTryOnProvider) else "video/mp4"
-                    file_id = await bucket.upload_from_stream(f"{job_id}-result.mp4", data, metadata={"contentType": result_mime, "job_id": job_id, "kind": "result"})
+                    file_id = await get_bucket().upload_from_stream(f"{job_id}-result.mp4", data, metadata={"contentType": result_mime, "job_id": job_id, "kind": "result"})
                     await set_job(job_id, status="completed", result_file_id=str(file_id), result_mime=result_mime, completed_at=now(), progress=None)
                     return
                 if state.status == "failed":
                     logger.warning("try-on %s failed at provider: %s", job_id, state.error)
-                    await set_job(job_id, status="failed", error=USER_FACING_FAILURE)
+                    err_text = state.error if (state.error and len(state.error) < 150 and "Traceback" not in state.error and "http" not in state.error.lower()) else USER_FACING_FAILURE
+                    await set_job(job_id, status="failed", error=err_text)
                     return
                 await set_job(job_id, status=state.status, progress=state.progress)
                 await asyncio.sleep(interval)
@@ -206,8 +217,8 @@ def create_tryon_router(
         prompt = build_prompt(preference, profile.get("style_note", ""), garment_slot)
         job_id = str(uuid.uuid4())
 
-        video_file_id = await bucket.upload_from_stream(f"{job_id}-{video_name}", video_bytes, metadata={"contentType": video_mime, "job_id": job_id, "kind": "source"})
-        garment_file_id = await bucket.upload_from_stream(f"{job_id}-{garment_name}", garment_bytes, metadata={"contentType": garment_mime, "job_id": job_id, "kind": "garment"})
+        video_file_id = await get_bucket().upload_from_stream(f"{job_id}-{video_name}", video_bytes, metadata={"contentType": video_mime, "job_id": job_id, "kind": "source"})
+        garment_file_id = await get_bucket().upload_from_stream(f"{job_id}-{garment_name}", garment_bytes, metadata={"contentType": garment_mime, "job_id": job_id, "kind": "garment"})
 
         tryon_request = TryOnRequest(video_bytes, video_mime, video_name, garment_bytes, garment_mime, garment_name, prompt)
         provider: TryOnProvider = get_provider()
@@ -281,7 +292,7 @@ def create_tryon_router(
         job = await jobs.find_one({"id": job_id, "user_id": payload.get("sub")}, {"_id": 0})
         if not job or not job.get(field):
             raise HTTPException(status_code=404, detail="Media not ready")
-        stream = await bucket.open_download_stream(ObjectId(job[field]))
+        stream = await get_bucket().open_download_stream(ObjectId(job[field]))
         total = stream.length
         mime = job.get(mime_field) or "video/mp4"
         start, end = 0, total - 1

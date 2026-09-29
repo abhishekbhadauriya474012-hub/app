@@ -11,9 +11,9 @@
 # You have access to a file called `test_result.md`. This file contains the complete testing state
 # and history, and is the primary means of communication between main and the testing agent.
 #
-# Main and testing agents must follow this exact format to maintain testing data. 
+# Main and testing agents must follow this exact format to maintain testing data.
 # The testing data must be entered in yaml format Below is the data structure:
-# 
+#
 ## user_problem_statement: {problem_statement}
 ## backend:
 ##   - task: "Task name"
@@ -73,7 +73,7 @@
 #    - When a user provides feedback that something is or isn't working, add this information to the relevant task's status_history
 #    - Update the working status based on user feedback
 #    - If a user reports an issue with a task that was marked as working, increment the stuck_count
-#    - Whenever user reports issue in the app, if we have testing agent and task_result.md file so find the appropriate task for that and append in status_history of that task to contain the user concern and problem as well 
+#    - Whenever user reports issue in the app, if we have testing agent and task_result.md file so find the appropriate task for that and append in status_history of that task to contain the user concern and problem as well
 #
 # 3. Track Stuck Tasks:
 #    - Monitor which tasks have high stuck_count values or where you are fixing same issue again and again, analyze that when you read task_result.md
@@ -108,3 +108,36 @@
 - New frontend: /app/frontend/src/components/virtual-tryon.tsx rendered at bottom of Fashion tab (testIDs: virtual-tryon-section, tryon-video-pick, tryon-garment-pick, tryon-preference-input, tryon-generate-button, tryon-loading, tryon-result, tryon-try-another, tryon-save-look ...)
 - Test assets: /tmp/sample_tryon.mp4 (5s, 500KB), /tmp/garment.png
 - Main agent verified via playwright: upload → generation → result → save → try another all pass on web.
+
+## Phase 1 — Production Lucy 2.1 / Decart AI Integration — Updates
+- Updated `backend/tryon_provider.py`:
+  - `DecartLucyProvider` enhanced with transient retry handling (with exponential backoff on connection errors, rate limits 429, and 5xx server errors).
+  - Robust status mapping (`completed`, `succeeded`, `failed`, `error`, `cancelled`, `queued`, `pending`, `processing`) with progress normalization.
+  - Safe error extraction avoiding leakage of internal secrets, API keys, or raw stack traces.
+  - Configurable settings via environment variables (`DECART_BASE_URL`, `DECART_LUCY_MODEL`, `DECART_RESOLUTION`, `DECART_ENHANCE_PROMPT`, `DECART_TIMEOUT_SECONDS`, `DECART_MAX_RETRIES`, `DECART_RETRY_BACKOFF_SECONDS`, `DEMO_DURATION_SECONDS`).
+- Updated `backend/tryon_routes.py`:
+  - Configurable polling intervals (`DECART_POLL_INTERVAL_SECONDS`, `DEMO_POLL_INTERVAL_SECONDS`, `DECART_POLL_TIMEOUT_SECONDS`).
+  - Consecutive error backoff in `run_generation` to tolerate transient poll dropouts before failing.
+  - Safe error message propagation to the job record.
+- Updated `backend/tests/test_tryon.py`:
+  - 14 automated unit tests for provider submission, auth rejection, 429 rate limiting retries, status parsing, content streaming, network disconnect recovery, and prompt building (all passing).
+
+## Phase 2 — Google Gemini AI Integration — Updates
+- Replaced legacy `emergentintegrations` dependency with the official Google GenAI Python SDK (`google-genai>=2.0.0`).
+- Created `backend/gemini_service.py`:
+  - `GeminiService` class using `google.genai.Client` and async `client.aio.models.generate_content`.
+  - Configurable via `GEMINI_MODEL` (default: `gemini-2.5-flash`), `GEMINI_TIMEOUT_SECONDS` (default: 30.0s), and `GEMINI_MAX_RETRIES` (default: 2).
+  - Multimodal vision decoding (`decode_image_base64`, `detect_image_mime`) supporting Data URIs and raw base64 (PNG/JPEG/WebP) via `types.Part.from_bytes`.
+  - Robust structured JSON parsing (`extract_json`) supporting markdown code blocks, embedded raw JSON, and array coercion.
+  - Transient retry loop with backoff for rate limits (HTTP 429 / resource exhausted) and timeouts.
+  - Strict server-side security: `GEMINI_API_KEY` is never exposed, logged, or serialized.
+- Updated `backend/server.py`:
+  - Removed `LLM_KEY` / `emergentintegrations` from `server.py`.
+  - Replaced `run_ai()` with direct delegation to `gemini_service.run_gemini()`.
+  - Connected endpoints `/api/appearance/analyze` (multimodal vision portrait analysis), `/api/hairstyle` (personalized cut recommendations), and `/api/fashion/recommend` (contextual outfit styling).
+  - Preserved exact API contracts and frontend responses, including safe sanitization (`sanitize_appearance`, `normalize_fashion`) and deterministic DEMO MODE fallback on missing keys or errors.
+- Updated `backend/requirements.txt`:
+  - Added `google-genai>=2.0.0` and `pytest-asyncio>=0.23.0`.
+  - Removed `emergentintegrations`.
+- Created `backend/tests/test_gemini.py`:
+  - 31 unit tests covering: configuration detection, initialization, JSON extraction, image decoding & MIME detection, async mock generation, multimodal generation, rate limit (429) retries, timeout fallbacks, medical term sanitization, fashion normalization, endpoint routing, demo fallbacks, and security key leakage prevention (all 31 passing).
