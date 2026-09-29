@@ -188,12 +188,16 @@ export type DermatologistSearchResponse = {
 
 export type SkinAnalysisResponse = {
   id?: string;
+  analysis_mode?: "ai" | "demo" | "error" | string;
   mode: string;
+  error_message?: string;
   skin_profile: SkinProfile;
   visible_concerns: string[];
+  visible_concern_severity?: "none" | "mild" | "moderate" | "significant" | "uncertain" | string;
   routine_level: "basic_routine" | "professional_review" | string;
   skin_analysis_status?: "routine" | "professional_review" | "uncertain" | string;
   professional_review_recommended?: boolean;
+  professional_review_reason?: string;
   analysis_notes: string;
   care_routine: CareRoutine;
   recommended_products: Product[];

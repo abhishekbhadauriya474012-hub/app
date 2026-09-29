@@ -633,3 +633,386 @@ async def test_api_preferences_update_endpoint():
         data = resp.json()
         assert data["preferences"]["routine_complexity"] == "minimal"
         assert len(data["recommended_products"]) == 3  # Minimal routine
+
+
+# ============================================================================
+# 7. Real AI Analysis Modes & Escalation Tests
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_gemini_success_analysis_mode_ai():
+    mock_ai_output = {
+        "skin_profile": {
+            "skin_type": "Oily",
+            "skin_tone": "Medium",
+            "undertone": "Warm",
+            "oiliness": "High",
+            "dryness": "None",
+            "visible_texture": "Visible texture",
+            "redness": "Minimal",
+            "pores": "Enlarged",
+            "blemish_prone_appearance": "High blemish-prone appearance",
+            "uneven_tone": "Mild uneven appearance",
+            "confidence": 0.91,
+        },
+        "visible_concerns": ["High surface shine", "Enlarged pores"],
+        "routine_level": "basic_routine",
+        "skin_analysis_status": "routine",
+        "analysis_notes": "Visible oiliness in T-zone with enlarged pores.",
+        "care_routine": {
+            "am": [{"step": "Cleanser", "title": "Foaming Cleanser", "detail": "Apply AM"}],
+            "pm": [{"step": "Cleanser", "title": "Gentle Wash", "detail": "Apply PM"}],
+        },
+    }
+    with patch("gemini_service.GeminiService.generate_json", new_callable=AsyncMock) as mock_gen, \
+         patch("gemini_service.gemini_configured", return_value=True):
+        mock_gen.return_value = mock_ai_output
+
+        data, mode = await run_skin_intelligence(image_base64="data:image/jpeg;base64,dGVzdA==")
+        assert mode == "ai"
+        assert data["skin_profile"]["skin_type"] == "Oily"
+        assert data["skin_analysis_status"] == "routine"
+        assert data["professional_review_recommended"] is False
+
+
+@pytest.mark.asyncio
+async def test_gemini_failure_returns_error_mode_not_fake_demo():
+    """Verifies that provider failure does NOT silently return deterministic demo observations."""
+    with patch("gemini_service.GeminiService.generate_json", new_callable=AsyncMock) as mock_gen, \
+         patch("gemini_service.gemini_configured", return_value=True):
+        mock_gen.return_value = None  # Simulate Gemini failure/timeout
+
+        data, mode = await run_skin_intelligence(image_base64="data:image/jpeg;base64,dGVzdA==")
+        assert mode == "error"
+        assert data == {}  # Does not produce fake skin data
+
+
+@pytest.mark.asyncio
+async def test_explicit_demo_mode_without_image():
+    """Verifies explicit demo scan request returns demo mode."""
+    data, mode = await run_skin_intelligence(image_base64=None, is_demo_requested=True)
+    assert mode == "demo"
+    assert "skin_profile" in data
+    assert data["skin_profile"]["skin_type"] == "Combination"
+
+
+@pytest.mark.asyncio
+async def test_api_face_analyze_error_handling():
+    """Verifies /api/face/analyze returns analysis_mode='error' when real Gemini call fails."""
+    test_user_id = "test-error-user-111"
+    await db.users.update_one({"id": test_user_id}, {"$set": {"id": test_user_id, "email": f"{test_user_id}@test.com", "name": "Error User"}}, upsert=True)
+    await db.profiles.update_one({"user_id": test_user_id}, {"$set": {"user_id": test_user_id, "name": "Error User"}}, upsert=True)
+    token = create_token(test_user_id)
+
+    with patch("gemini_service.GeminiService.generate_json", new_callable=AsyncMock) as mock_gen, \
+         patch("gemini_service.gemini_configured", return_value=True):
+        mock_gen.return_value = None
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post(
+                "/api/face/analyze",
+                json={"image_base64": "data:image/jpeg;base64,dGVzdA=="},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["analysis_mode"] == "error"
+            assert data["mode"] == "ERROR"
+            assert "AI skin analysis is temporarily unavailable" in data["error_message"]
+            assert "skin_profile" not in data  # No fake skin observations presented
+
+
+def test_vision_image_dependency_and_escalation():
+    """Verifies that different visual inputs produce different observations and appropriate status."""
+    # Input 1: Normal cosmetic combination skin
+    raw_normal = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "skin_tone": "Fair",
+            "undertone": "Neutral",
+            "oiliness": "Moderate (T-zone)",
+            "dryness": "Low",
+            "visible_texture": "Smooth",
+            "redness": "None",
+            "pores": "Visible on nose/cheeks",
+            "blemish_prone_appearance": "Low",
+            "uneven_tone": "None",
+            "confidence": 0.89,
+        },
+        "visible_concerns": ["Mild T-zone shine"],
+        "routine_level": "basic_routine",
+    }
+    sanitized_normal = sanitize_skin_analysis(raw_normal)
+    assert sanitized_normal["skin_analysis_status"] == "routine"
+    assert sanitized_normal["professional_review_recommended"] is False
+    assert sanitized_normal["skin_profile"]["skin_tone"] == "Fair"
+
+    # Input 2: Deep tone with high oiliness
+    raw_deep_oily = {
+        "skin_profile": {
+            "skin_type": "Oily",
+            "skin_tone": "Deep",
+            "undertone": "Warm",
+            "oiliness": "High",
+            "dryness": "None",
+            "visible_texture": "Visible texture",
+            "redness": "None",
+            "pores": "Enlarged",
+            "blemish_prone_appearance": "Occasional visible blemishes",
+            "uneven_tone": "Mild uneven appearance",
+            "confidence": 0.92,
+        },
+        "visible_concerns": ["High surface shine", "Enlarged pores"],
+        "routine_level": "basic_routine",
+    }
+    sanitized_deep = sanitize_skin_analysis(raw_deep_oily)
+    assert sanitized_deep["skin_analysis_status"] == "routine"
+    assert sanitized_deep["professional_review_recommended"] is False
+    assert sanitized_deep["skin_profile"]["skin_tone"] == "Deep"
+    assert sanitized_deep["skin_profile"]["oiliness"] == "High"
+
+    # Input 3: Visibly concerning image with marked redness and uneven discoloration
+    raw_concerning = {
+        "skin_profile": {
+            "skin_type": "Sensitive",
+            "skin_tone": "Light",
+            "undertone": "Cool (Pink/Rosy)",
+            "oiliness": "Balanced",
+            "dryness": "Moderate",
+            "visible_texture": "Mild roughness",
+            "redness": "Notable flushing across cheeks and forehead",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "Moderate",
+            "uneven_tone": "Notable uneven tone",
+            "confidence": 0.88,
+        },
+        "visible_concerns": ["Notable visible redness", "Pronounced uneven discoloration across forehead"],
+        "routine_level": "professional_review",
+    }
+    sanitized_concerning = sanitize_skin_analysis(raw_concerning)
+    assert sanitized_concerning["skin_analysis_status"] == "professional_review"
+    assert sanitized_concerning["professional_review_recommended"] is True
+    assert sanitized_concerning["skin_profile"]["redness"] == "Notable flushing across cheeks and forehead"
+
+
+def test_escalation_on_prominent_crusted_lesions():
+    """Verifies that irregular texture with prominent crusted lesions triggers professional_review."""
+    raw = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "skin_tone": "Medium",
+            "undertone": "Neutral",
+            "oiliness": "Balanced",
+            "dryness": "Low",
+            "visible_texture": "Irregular with prominent crusted lesions",
+            "redness": "Mild visible redness",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "Substantial visible lesions",
+            "uneven_tone": "Mild uneven appearance",
+            "confidence": 0.86,
+        },
+        "visible_concerns": ["Prominent crusted lesions on right cheek", "Irregular surface texture"],
+        "routine_level": "basic_routine",  # LLM returned basic_routine, but backend severity evaluator must escalate
+        "skin_analysis_status": "routine",
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "professional_review"
+    assert sanitized["professional_review_recommended"] is True
+    assert sanitized["routine_level"] == "professional_review"
+    assert sanitized["visible_concern_severity"] == "significant"
+    assert "crusted" in sanitized["skin_profile"]["visible_texture"].lower()
+    assert "visible skin changes" in sanitized["skin_profile"]["visible_texture"].lower()
+
+
+def test_escalation_on_marked_irritation_and_skin_damage():
+    """Verifies generalized escalation for marked irritation, visible skin damage, and severe flushing."""
+    raw = {
+        "skin_profile": {
+            "skin_type": "Sensitive",
+            "skin_tone": "Fair",
+            "undertone": "Cool",
+            "oiliness": "Low",
+            "dryness": "Moderate",
+            "visible_texture": "Visible skin damage with marked irritation",
+            "redness": "Pronounced redness",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "Low",
+            "uneven_tone": "Extensive visible discoloration",
+            "confidence": 0.90,
+        },
+        "visible_concerns": ["Marked irritation", "Extensive visible discoloration"],
+        "analysis_notes": "Significant visible skin damage observed.",
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "professional_review"
+    assert sanitized["professional_review_recommended"] is True
+    assert sanitized["routine_level"] == "professional_review"
+    assert sanitized["visible_concern_severity"] == "significant"
+
+
+def test_routine_preservation_for_normal_cosmetic_variations():
+    """Verifies that normal cosmetic variations (pores, mild texture, oiliness) do NOT escalate."""
+    raw = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "skin_tone": "Medium",
+            "undertone": "Warm",
+            "oiliness": "Moderate (T-zone)",
+            "dryness": "Low",
+            "visible_texture": "Mild roughness",
+            "redness": "Mild visible redness",
+            "pores": "Visible on nose/cheeks",
+            "blemish_prone_appearance": "Occasional visible blemishes",
+            "uneven_tone": "Mild uneven appearance",
+            "confidence": 0.88,
+        },
+        "visible_concerns": ["Visible pores on nose", "T-zone shine"],
+        "routine_level": "basic_routine",
+        "skin_analysis_status": "routine",
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "routine"
+    assert sanitized["professional_review_recommended"] is False
+    assert sanitized["routine_level"] == "basic_routine"
+    assert sanitized["visible_concern_severity"] in ("none", "mild")
+
+
+def test_uncertain_status_preservation_without_unnecessary_escalation():
+    """Verifies that low quality / blurry / dark images remain uncertain without professional review CTA."""
+    raw = {
+        "skin_profile": {
+            "skin_type": "Uncertain",
+            "confidence": 0.32,
+            "visible_texture": "Unclear due to lighting",
+        },
+        "skin_analysis_status": "uncertain",
+        "visible_concerns": ["Poor lighting", "Blurry image"],
+    }
+    sanitized = sanitize_skin_analysis(raw)
+    assert sanitized["skin_analysis_status"] == "uncertain"
+    assert sanitized["professional_review_recommended"] is False
+    assert sanitized["routine_level"] == "basic_routine"
+    assert sanitized["visible_concern_severity"] == "uncertain"
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_api_crusted_lesions_escalation():
+    """Full API endpoint test verifying crusted lesions escalation to professional_review with AI mode."""
+    test_user_id = "test-crusted-lesion-user"
+    await db.users.update_one({"id": test_user_id}, {"$set": {"id": test_user_id, "email": f"{test_user_id}@test.com", "name": "Lesion User"}}, upsert=True)
+    await db.profiles.update_one({"user_id": test_user_id}, {"$set": {"user_id": test_user_id, "name": "Lesion User"}}, upsert=True)
+    token = create_token(test_user_id)
+
+    mock_gemini_output = {
+        "skin_profile": {
+            "skin_type": "Combination",
+            "skin_tone": "Medium",
+            "undertone": "Neutral",
+            "oiliness": "Balanced",
+            "dryness": "Low",
+            "visible_texture": "Irregular with prominent crusted lesions",
+            "redness": "Mild visible redness",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "Substantial visible lesions",
+            "uneven_tone": "Mild uneven appearance",
+            "confidence": 0.88,
+        },
+        "visible_concerns": ["Prominent crusted lesions on right cheek"],
+        "visible_concern_severity": "significant",
+        "professional_review_recommended": True,
+        "professional_review_reason": "Prominent crusted lesions observed that may benefit from evaluation.",
+        "routine_level": "professional_review",
+        "skin_analysis_status": "professional_review",
+        "analysis_notes": "Noticeable crusted surface changes observed.",
+        "care_routine": {
+            "am": [{"step": "Cleanser", "title": "Gentle Cleanser", "detail": "Wash gently"}],
+            "pm": [{"step": "Cleanser", "title": "Gentle Cleanser", "detail": "Wash gently"}],
+        },
+        "face_shape": "Oval",
+        "hair_texture": "Straight",
+        "hair_thickness": "Medium",
+        "hair_length": "Short",
+    }
+
+    with patch("gemini_service.GeminiService.generate_json", new_callable=AsyncMock) as mock_gen, \
+         patch("gemini_service.gemini_configured", return_value=True):
+        mock_gen.return_value = mock_gemini_output
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post(
+                "/api/face/analyze",
+                json={"image_base64": "data:image/jpeg;base64,dGVzdA=="},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["analysis_mode"] == "ai"
+            assert data["mode"] == "AI"
+            assert data["skin_analysis_status"] == "professional_review"
+            assert data["professional_review_recommended"] is True
+            assert data["routine_level"] == "professional_review"
+            assert data["visible_concern_severity"] == "significant"
+            assert "crusted" in data["skin_profile"]["visible_texture"].lower()
+
+
+def test_severe_ulcerated_periocular_screenshot_scenario_escalation_and_sanitization():
+    """Verifies the exact scenario from phone testing: raw clinical words trigger professional_review
+
+    and are sanitized so NO 'board-certified', 'ulcerated', 'severe', or 'medical evaluation' appear in user display.
+    """
+    raw_from_gemini = {
+        "skin_profile": {
+            "skin_type": "Sensitive",
+            "skin_tone": "Medium",
+            "undertone": "Neutral",
+            "oiliness": "Balanced",
+            "dryness": "Moderate",
+            "visible_texture": "irregular",
+            "redness": "present",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "High",
+            "uneven_tone": "Significant discoloration",
+            "confidence": 0.88,
+        },
+        "visible_concerns": [
+            "large, crusted, and ulcerated skin lesions",
+            "significant inflammation and discoloration",
+            "tissue irregularity",
+            "eyelid and periocular involvement",
+        ],
+        "analysis_notes": "The observed lesions are severe and require immediate professional medical evaluation by a board-certified dermatologist.",
+        "visible_concern_severity": "significant",
+        "routine_level": "basic_routine",  # Raw might erroneously return basic_routine
+        "skin_analysis_status": "routine",  # Raw might say routine
+    }
+
+    sanitized = sanitize_skin_analysis(raw_from_gemini)
+
+    # 1. Escalation Decision: MUST be professional_review and override basic_routine
+    assert sanitized["skin_analysis_status"] == "professional_review"
+    assert sanitized["professional_review_recommended"] is True
+    assert sanitized["routine_level"] == "professional_review"
+    assert sanitized["visible_concern_severity"] == "significant"
+
+    # 2. Sanitization: ZERO clinical or board-certified leaks in user display
+    full_output_str = " ".join([
+        str(sanitized["skin_profile"]),
+        " ".join(sanitized["visible_concerns"]),
+        sanitized["analysis_notes"],
+        sanitized["professional_review_reason"],
+    ]).lower()
+
+    assert "board-certified" not in full_output_str
+    assert "board certified" not in full_output_str
+    assert "immediate professional medical evaluation" not in full_output_str
+    assert "ulcerated" not in full_output_str
+    assert "ulcer" not in full_output_str
+
+    # 3. Proper non-diagnostic observational copy
+    assert "qualified dermatologist" in sanitized["analysis_notes"]
+    assert any("crusted" in c for c in sanitized["visible_concerns"])
+    assert any("visible irritation" in c for c in sanitized["visible_concerns"])
+    assert any("eye area" in c for c in sanitized["visible_concerns"])

@@ -714,33 +714,22 @@ async def _process_face_skin_analysis(image_base64: Optional[str], user_id: str)
         "avoided_ingredients": [],
     }
 
-    pers_ctx = await build_personalization_context(user_id, domain="skincare", db=db)
-    base_prompt = (
-        "Analyze this portrait for cosmetic skin profile, face shape, and care guidance. "
-        "Return strict JSON with skin_profile (skin_type, skin_tone, undertone, oiliness, dryness, visible_texture, redness, pores, blemish_prone_appearance, uneven_tone, confidence), "
-        "visible_concerns, routine_level, analysis_notes, care_routine, face_shape, hair_texture, hair_thickness, hair_length, care."
+    is_demo = not bool(image_base64)
+    skin_data, analysis_mode = await run_skin_intelligence(
+        image_base64=image_base64,
+        profile=profile,
+        is_demo_requested=is_demo,
     )
-    prompt = format_gemini_context_prompt(pers_ctx, base_prompt)
 
-    try:
-        raw_ai_result = await run_gemini(prompt=prompt, image_base64=image_base64)
-    except Exception as exc:
-        logger.warning("Skin analysis AI call failed: %s", exc)
-        raw_ai_result = None
-
-    mode = "AI" if isinstance(raw_ai_result, dict) else "DEMO MODE"
-
-    if isinstance(raw_ai_result, dict) and "skin_profile" in raw_ai_result:
-        skin_data = sanitize_skin_analysis(raw_ai_result, profile)
-    elif isinstance(raw_ai_result, dict):
-        skin_type = raw_ai_result.get("skin_type") or "Combination"
-        demo = demo_skin_analysis(profile)
-        demo["skin_profile"]["skin_type"] = scrub_medical_terms(str(skin_type))
-        if "visible_concerns" in raw_ai_result:
-            demo["visible_concerns"] = [scrub_medical_terms(str(c)) for c in raw_ai_result["visible_concerns"]]
-        skin_data = demo
-    else:
-        skin_data = demo_skin_analysis(profile)
+    if analysis_mode == "error":
+        return {
+            "id": str(uuid.uuid4()),
+            "analysis_mode": "error",
+            "mode": "ERROR",
+            "error_message": "AI skin analysis is temporarily unavailable.",
+            "disclaimer": DERMATOLOGY_DISCLAIMER,
+            "created_at": now_iso(),
+        }
 
     catalog_service = get_product_catalog_service()
     recommended_products = catalog_service.match_products(
@@ -749,38 +738,34 @@ async def _process_face_skin_analysis(image_base64: Optional[str], user_id: str)
         preferences=user_prefs,
     )
 
-    # Legacy care array for backward compatibility
     legacy_care: List[Dict[str, str]] = []
-    if isinstance(raw_ai_result, dict) and "care" in raw_ai_result and isinstance(raw_ai_result["care"], list):
-        for item in raw_ai_result["care"][:3]:
-            if isinstance(item, dict):
-                legacy_care.append({"title": scrub_medical_terms(str(item.get("title") or "Care")), "detail": scrub_medical_terms(str(item.get("detail") or "Daily care"))})
-            else:
-                legacy_care.append({"title": scrub_medical_terms(str(item)), "detail": "Daily care"})
-    else:
-        for item in skin_data["care_routine"].get("am", [])[:3]:
-            legacy_care.append({
-                "title": str(item.get("title") or "Skincare Step"),
-                "detail": str(item.get("detail") or "Daily care"),
-            })
+    for item in skin_data.get("care_routine", {}).get("am", [])[:3]:
+        legacy_care.append({
+            "title": str(item.get("title") or "Skincare Step"),
+            "detail": str(item.get("detail") or "Daily care"),
+        })
 
-    face_shape = (raw_ai_result.get("face_shape") if isinstance(raw_ai_result, dict) else None) or profile.get("face_shape") or "Oblong"
-    hair_texture = (raw_ai_result.get("hair_texture") if isinstance(raw_ai_result, dict) else None) or profile.get("hair_type") or "Straight"
-    hair_thickness = (raw_ai_result.get("hair_thickness") if isinstance(raw_ai_result, dict) else None) or profile.get("hair_thickness") or "Thick"
-    hair_length = (raw_ai_result.get("hair_length") if isinstance(raw_ai_result, dict) else None) or profile.get("hair_length") or "Long"
+    face_shape = skin_data.get("face_shape") or profile.get("face_shape") or "Oblong"
+    hair_texture = skin_data.get("hair_texture") or profile.get("hair_type") or "Straight"
+    hair_thickness = skin_data.get("hair_thickness") or profile.get("hair_thickness") or "Thick"
+    hair_length = skin_data.get("hair_length") or profile.get("hair_length") or "Long"
 
     status_val = skin_data.get("skin_analysis_status", "routine")
     review_recommended = bool(skin_data.get("professional_review_recommended", status_val == "professional_review"))
+    mode_str = "AI" if analysis_mode == "ai" else "DEMO MODE"
 
     record = {
         "id": str(uuid.uuid4()),
         "user_id": user_id,
-        "mode": mode,
+        "analysis_mode": analysis_mode,
+        "mode": mode_str,
         "skin_profile": skin_data["skin_profile"],
         "visible_concerns": skin_data["visible_concerns"],
+        "visible_concern_severity": skin_data.get("visible_concern_severity", "mild"),
         "routine_level": skin_data["routine_level"],
         "skin_analysis_status": status_val,
         "professional_review_recommended": review_recommended,
+        "professional_review_reason": skin_data.get("professional_review_reason", ""),
         "analysis_notes": skin_data["analysis_notes"],
         "care_routine": skin_data["care_routine"],
         "recommended_products": recommended_products,
@@ -868,12 +853,15 @@ async def get_user_skin_profile(user: Dict[str, Any] = Depends(current_user)) ->
             preferences=user_prefs,
         )
         return {
+            "analysis_mode": "demo",
             "mode": "DEMO MODE",
             "skin_profile": demo["skin_profile"],
             "visible_concerns": demo["visible_concerns"],
+            "visible_concern_severity": demo.get("visible_concern_severity", "mild"),
             "routine_level": demo["routine_level"],
             "skin_analysis_status": demo.get("skin_analysis_status", "routine"),
             "professional_review_recommended": demo.get("professional_review_recommended", False),
+            "professional_review_reason": demo.get("professional_review_reason", ""),
             "analysis_notes": demo["analysis_notes"],
             "care_routine": demo["care_routine"],
             "recommended_products": recs,

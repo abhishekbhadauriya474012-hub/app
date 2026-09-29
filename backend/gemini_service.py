@@ -173,7 +173,7 @@ class GeminiService:
         system_instruction: Optional[str] = None,
         image_base64: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Generates structured JSON using Google Gemini with automatic fallback on failure."""
+        """Generates structured JSON using Google Gemini with automatic fallback across models on failure."""
         client = self._get_client()
         if not client:
             return None
@@ -196,42 +196,61 @@ class GeminiService:
                 response_mime_type="application/json",
             )
 
-            for attempt in range(self.max_retries):
-                try:
-                    response = await asyncio.wait_for(
-                        client.aio.models.generate_content(
-                            model=self.model,
-                            contents=contents,
-                            config=config,
-                        ),
-                        timeout=self.timeout,
-                    )
-                    raw_text = response.text or ""
-                    parsed = extract_json(raw_text)
-                    if parsed is not None:
-                        return parsed
-                    logger.warning("Gemini response was not valid JSON, raw text length: %d", len(raw_text))
-                    return None
-                except (asyncio.TimeoutError, TimeoutError):
-                    logger.warning("Gemini request timed out on attempt %d/%d", attempt + 1, self.max_retries)
-                    if attempt < self.max_retries - 1:
-                        await asyncio.sleep(1.0 * (attempt + 1))
-                        continue
-                    return None
-                except Exception as exc:
-                    err_name = exc.__class__.__name__
-                    err_msg = str(exc)
-                    if "429" in err_msg or "resource_exhausted" in err_msg.lower():
-                        logger.warning("Gemini rate limit / quota hit (attempt %d/%d): %s", attempt + 1, self.max_retries, err_name)
+            candidate_models = [
+                self.model,
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-flash-lite-latest",
+                "gemini-3.8-flash",
+            ]
+            unique_models: List[str] = []
+            seen: set[str] = set()
+            for m in candidate_models:
+                if m and m not in seen:
+                    seen.add(m)
+                    unique_models.append(m)
+
+            for model_name in unique_models:
+                for attempt in range(self.max_retries):
+                    try:
+                        response = await asyncio.wait_for(
+                            client.aio.models.generate_content(
+                                model=model_name,
+                                contents=contents,
+                                config=config,
+                            ),
+                            timeout=self.timeout,
+                        )
+                        raw_text = response.text or ""
+                        parsed = extract_json(raw_text)
+                        if parsed is not None:
+                            return parsed
+                        logger.warning("Gemini model %s response was not valid JSON, raw text length: %d", model_name, len(raw_text))
+                        break
+                    except (asyncio.TimeoutError, TimeoutError):
+                        logger.warning("Gemini model %s timed out on attempt %d/%d", model_name, attempt + 1, self.max_retries)
                         if attempt < self.max_retries - 1:
-                            await asyncio.sleep(2.0 * (attempt + 1))
+                            await asyncio.sleep(1.0 * (attempt + 1))
                             continue
-                    else:
-                        logger.warning("Gemini generation error (%s): %s", err_name, err_msg)
-                    if attempt < self.max_retries - 1:
-                        await asyncio.sleep(1.0)
-                        continue
-                    return None
+                        return None
+                    except Exception as exc:
+                        err_name = exc.__class__.__name__
+                        err_msg = str(exc)
+                        if "429" in err_msg or "resource_exhausted" in err_msg.lower():
+                            logger.warning("Gemini rate limit on %s (attempt %d/%d)", model_name, attempt + 1, self.max_retries)
+                            if attempt < self.max_retries - 1:
+                                await asyncio.sleep(2.0 * (attempt + 1))
+                                continue
+                            break
+                        elif "503" in err_msg or "unavailable" in err_msg.lower() or "404" in err_msg:
+                            logger.warning("Gemini model %s unavailable (%s), trying next model", model_name, err_name)
+                            break
+                        else:
+                            logger.warning("Gemini generation error on %s (%s): %s", model_name, err_name, err_msg)
+                            if attempt < self.max_retries - 1:
+                                await asyncio.sleep(1.0)
+                                continue
+                            break
         except Exception as exc:
             logger.warning("Gemini service encountered unhandled error: %s", exc.__class__.__name__)
             return None
@@ -406,6 +425,18 @@ async def run_gemini_look_generation(
 
 
 MEDICAL_SCRUB_PATTERNS = [
+    (re.compile(r"\bboard[- ]certified\s+dermatologists?\b", re.IGNORECASE), "qualified dermatologist"),
+    (re.compile(r"\bboard[- ]certified\b", re.IGNORECASE), "qualified"),
+    (re.compile(r"\bimmediate\s+professional\s+medical\s+evaluation\b", re.IGNORECASE), "evaluation by a qualified dermatologist"),
+    (re.compile(r"\bprofessional\s+medical\s+evaluation\b", re.IGNORECASE), "evaluation by a qualified dermatologist"),
+    (re.compile(r"\bmedical\s+evaluation\b", re.IGNORECASE), "evaluation by a qualified dermatologist"),
+    (re.compile(r"\bclinical\s+evaluation\b", re.IGNORECASE), "evaluation by a qualified dermatologist"),
+    (re.compile(r"\bulcer(?:ated|ation|s)?\b", re.IGNORECASE), "prominent visible skin changes"),
+    (re.compile(r"\binflammation\b|\binflammatory\b", re.IGNORECASE), "visible irritation"),
+    (re.compile(r"\blesions?\b", re.IGNORECASE), "visible skin changes"),
+    (re.compile(r"\btissue\s+irregularity\b", re.IGNORECASE), "visible texture irregularity"),
+    (re.compile(r"\b(?:eyelid\s+and\s+)?periocular(?:\s+involvement)?\b", re.IGNORECASE), "visible changes around eye area"),
+    (re.compile(r"\bperiocular\b|\bocular\b", re.IGNORECASE), "eye area"),
     (re.compile(r"\bacne\b", re.IGNORECASE), "visible blemishes"),
     (re.compile(r"\bcomedones?\b", re.IGNORECASE), "visible clogged pores"),
     (re.compile(r"\beczema\b", re.IGNORECASE), "dry skin patches"),
@@ -414,6 +445,11 @@ MEDICAL_SCRUB_PATTERNS = [
     (re.compile(r"\bmelasma\b", re.IGNORECASE), "uneven tone appearance"),
     (re.compile(r"\bhyperpigmentation\b", re.IGNORECASE), "uneven tone appearance"),
     (re.compile(r"\bpsoriasis\b", re.IGNORECASE), "flaky surface texture"),
+    (re.compile(r"\bmelanoma\b", re.IGNORECASE), "pigmented skin changes"),
+    (re.compile(r"\b(infection|infectious)\b", re.IGNORECASE), "visible irritation"),
+    (re.compile(r"\b(fungal|fungus)\b", re.IGNORECASE), "visible surface changes"),
+    (re.compile(r"\bbacterial\b", re.IGNORECASE), "visible blemishes"),
+    (re.compile(r"\b(carcinoma|cancer)\b", re.IGNORECASE), "unusual skin changes"),
     (re.compile(r"\b(tretinoin|isotretinoin|accutane)\b", re.IGNORECASE), "Gentle Retinol / Bakuchiol"),
     (re.compile(r"\bhydroquinone\b", re.IGNORECASE), "Vitamin C / Niacinamide"),
     (re.compile(r"\b(clindamycin|erythromycin|antibiotic)\b", re.IGNORECASE), "Salicylic Acid / Niacinamide"),
@@ -450,9 +486,11 @@ def demo_skin_analysis(profile: Optional[Dict[str, Any]] = None) -> Dict[str, An
             "confidence": 0.88,
         },
         "visible_concerns": ["Mild oiliness in T-zone", "Visible pores on nose", "Mild uneven appearance"],
+        "visible_concern_severity": "mild",
         "routine_level": "basic_routine",
         "skin_analysis_status": "routine",
         "professional_review_recommended": False,
+        "professional_review_reason": "",
         "analysis_notes": "Skin exhibits healthy hydration with slight T-zone shine and balanced barrier characteristics.",
         "care_routine": {
             "am": [
@@ -471,7 +509,14 @@ def demo_skin_analysis(profile: Optional[Dict[str, Any]] = None) -> Dict[str, An
 
 
 def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Sanitizes raw LLM output into a strict non-diagnostic schema compliant with medical safety rules."""
+    """Sanitizes raw LLM output into a strict non-diagnostic schema compliant with medical safety rules.
+
+    Execution Pipeline:
+    1. Extract raw vision observations and structured signals.
+    2. Perform non-diagnostic severity & escalation evaluation on raw input.
+    3. Make definitive professional_review vs routine decision.
+    4. Apply medical/clinical scrubbing to produce safe user-facing copy.
+    """
     fallback = demo_skin_analysis(profile)
     if not isinstance(raw, dict):
         return fallback
@@ -499,57 +544,117 @@ def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict
     if conf < 0.45:
         detected_st = "Uncertain"
 
+    # STEP 1: Extract RAW fields (before any sanitization/stripping)
+    raw_texture = str(raw_sp.get("visible_texture") or fallback_sp["visible_texture"])
+    raw_redness = str(raw_sp.get("redness") or fallback_sp["redness"])
+    raw_blemish = str(raw_sp.get("blemish_prone_appearance") or fallback_sp["blemish_prone_appearance"])
+    raw_uneven = str(raw_sp.get("uneven_tone") or fallback_sp["uneven_tone"])
+    raw_dryness = str(raw_sp.get("dryness") or fallback_sp["dryness"])
+    raw_oiliness = str(raw_sp.get("oiliness") or fallback_sp["oiliness"])
+    raw_pores = str(raw_sp.get("pores") or fallback_sp["pores"])
+
+    raw_concerns_list = raw.get("visible_concerns")
+    if isinstance(raw_concerns_list, list) and raw_concerns_list:
+        raw_concerns = [str(c) for c in raw_concerns_list if c]
+    else:
+        raw_concerns = fallback["visible_concerns"]
+
+    raw_notes = str(raw.get("analysis_notes") or fallback["analysis_notes"])
+    raw_review_reason = str(raw.get("professional_review_reason") or "").strip()
+
+    raw_severity = str(raw.get("visible_concern_severity") or "").lower().strip()
+    if raw_severity not in ("none", "mild", "moderate", "significant", "uncertain"):
+        raw_severity = ""
+
+    raw_status = str(raw.get("skin_analysis_status") or "").lower().strip()
+    raw_routine_level = str(raw.get("routine_level") or "").lower().strip()
+    raw_review_rec = raw.get("professional_review_recommended")
+
+    # STEP 2: Aggregate RAW observations corpus for escalation evaluation
+    all_raw_text = " ".join([
+        raw_texture,
+        raw_redness,
+        raw_blemish,
+        raw_uneven,
+        raw_dryness,
+        raw_oiliness,
+        raw_pores,
+        raw_notes,
+        raw_review_reason,
+    ] + raw_concerns).lower()
+
+    # Generalized high-severity observational signals (evaluated on raw AI observations)
+    significant_concern_patterns = [
+        r"\bcrusted\b",
+        r"\bcrusting\b",
+        r"\bulcer(?:ated|ation|s)?\b",
+        r"\blesions?\b",
+        r"\binflammation\b|\binflammatory\b",
+        r"\b(?:severe|marked|pronounced|intense|substantial|prominent|extensive)\b",
+        r"\b(?:tissue|skin)\s+(?:damage|irregularity)\b",
+        r"\b(?:periocular|eyelid|ocular)\b",
+        r"\b(?:medical|professional|dermatologist|immediate|clinical)\s+evaluation\b",
+        r"\bboard[- ]certified\b",
+        r"\b(?:bleeding|oozing|blister|blisters|pustule|pustules|nodule|nodules|plaque|plaques)\b",
+        r"\b(?:persistent\s+redness|notable\s+flushing|severe\s+flushing|intense\s+flushing)\b",
+        r"\b(?:blotchy\s+pigmentation|extensive\s+discoloration|severe\s+discoloration)\b",
+        r"\birregular\s+with\s+prominent\b|\btexture\s+abnormalities\b",
+        r"\b(?:infection|infections|eczema|rosacea|psoriasis|dermatitis|melanoma|carcinoma|cancer|fungal|bacterial)\b",
+    ]
+
+    has_significant_pattern = any(
+        re.search(pat, all_raw_text, re.IGNORECASE) for pat in significant_concern_patterns
+    )
+
+    # STEP 3: Escalation Decision
+    if detected_st.lower() == "uncertain" or conf < 0.50 or raw_status == "uncertain" or raw_severity == "uncertain":
+        skin_analysis_status = "uncertain"
+        routine_level = "basic_routine"
+        professional_review_recommended = False
+        visible_concern_severity = "uncertain"
+        skin_type = "Uncertain"
+    elif (
+        has_significant_pattern
+        or raw_severity == "significant"
+        or raw_review_rec is True
+        or raw_status == "professional_review"
+        or raw_routine_level == "professional_review"
+    ):
+        skin_analysis_status = "professional_review"
+        routine_level = "professional_review"
+        professional_review_recommended = True
+        visible_concern_severity = "significant"
+        skin_type = detected_st
+    else:
+        skin_analysis_status = "routine"
+        routine_level = "basic_routine"
+        professional_review_recommended = False
+        visible_concern_severity = raw_severity if raw_severity in ("none", "mild", "moderate") else "mild"
+        skin_type = detected_st
+
+    # STEP 4: Safe Non-Diagnostic User-Facing Sanitization
     skin_profile = {
-        "skin_type": detected_st,
+        "skin_type": skin_type,
         "skin_tone": scrub_medical_terms(str(raw_sp.get("skin_tone") or fallback_sp["skin_tone"])),
         "undertone": scrub_medical_terms(str(raw_sp.get("undertone") or fallback_sp["undertone"])),
-        "oiliness": scrub_medical_terms(str(raw_sp.get("oiliness") or fallback_sp["oiliness"])),
-        "dryness": scrub_medical_terms(str(raw_sp.get("dryness") or fallback_sp["dryness"])),
-        "visible_texture": scrub_medical_terms(str(raw_sp.get("visible_texture") or fallback_sp["visible_texture"])),
-        "redness": scrub_medical_terms(str(raw_sp.get("redness") or fallback_sp["redness"])),
-        "pores": scrub_medical_terms(str(raw_sp.get("pores") or fallback_sp["pores"])),
-        "blemish_prone_appearance": scrub_medical_terms(str(raw_sp.get("blemish_prone_appearance") or fallback_sp["blemish_prone_appearance"])),
-        "uneven_tone": scrub_medical_terms(str(raw_sp.get("uneven_tone") or fallback_sp["uneven_tone"])),
+        "oiliness": scrub_medical_terms(raw_oiliness),
+        "dryness": scrub_medical_terms(raw_dryness),
+        "visible_texture": scrub_medical_terms(raw_texture),
+        "redness": scrub_medical_terms(raw_redness),
+        "pores": scrub_medical_terms(raw_pores),
+        "blemish_prone_appearance": scrub_medical_terms(raw_blemish),
+        "uneven_tone": scrub_medical_terms(raw_uneven),
         "confidence": round(conf, 2),
     }
 
-    # Visible concerns scrubbing
-    raw_concerns = raw.get("visible_concerns")
-    if isinstance(raw_concerns, list):
-        concerns = [scrub_medical_terms(str(c)) for c in raw_concerns if c][:5]
+    sanitized_concerns = [scrub_medical_terms(c) for c in raw_concerns][:5]
+
+    if skin_analysis_status == "professional_review":
+        analysis_notes = "VYBE noticed significant visible skin changes that may benefit from evaluation by a qualified dermatologist."
+        final_review_reason = "Significant visible skin changes observed that may benefit from evaluation by a qualified dermatologist."
     else:
-        concerns = fallback["visible_concerns"]
-    if not concerns:
-        concerns = fallback["visible_concerns"]
-
-    # Routine level: escalate to professional_review if notable redness / severe flushing observed
-    routine_level = str(raw.get("routine_level") or "basic_routine").lower().strip()
-    if routine_level not in ("basic_routine", "professional_review"):
-        if "notable" in skin_profile["redness"].lower() or "severe" in skin_profile["redness"].lower():
-            routine_level = "professional_review"
-        else:
-            routine_level = "basic_routine"
-
-    # Skin analysis decision flow status: routine | professional_review | uncertain
-    raw_status = str(raw.get("skin_analysis_status") or "").lower().strip()
-    if raw_status in ("routine", "professional_review", "uncertain"):
-        skin_analysis_status = raw_status
-    elif detected_st.lower() == "uncertain" or conf < 0.50:
-        skin_analysis_status = "uncertain"
-    elif routine_level == "professional_review" or any(
-        kw in skin_profile["redness"].lower() or kw in " ".join(concerns).lower()
-        for kw in ("notable", "severe", "persistent redness", "marked irritation", "unclear skin change")
-    ):
-        skin_analysis_status = "professional_review"
-    else:
-        skin_analysis_status = "routine"
-
-    professional_review_recommended = (skin_analysis_status == "professional_review")
-
-    if skin_analysis_status == "uncertain":
-        skin_profile["skin_type"] = "Uncertain"
-
-    analysis_notes = scrub_medical_terms(str(raw.get("analysis_notes") or fallback["analysis_notes"]))
+        analysis_notes = scrub_medical_terms(raw_notes)
+        final_review_reason = ""
 
     # Care routine structure
     raw_care = raw.get("care_routine")
@@ -581,10 +686,12 @@ def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict
 
     return {
         "skin_profile": skin_profile,
-        "visible_concerns": concerns,
+        "visible_concerns": sanitized_concerns,
+        "visible_concern_severity": visible_concern_severity,
         "routine_level": routine_level,
         "skin_analysis_status": skin_analysis_status,
         "professional_review_recommended": professional_review_recommended,
+        "professional_review_reason": final_review_reason,
         "analysis_notes": analysis_notes,
         "care_routine": care_routine,
     }
@@ -593,25 +700,29 @@ def sanitize_skin_analysis(raw: Optional[Dict[str, Any]], profile: Optional[Dict
 async def run_skin_intelligence(
     image_base64: Optional[str] = None,
     profile: Optional[Dict[str, Any]] = None,
+    is_demo_requested: bool = False,
 ) -> tuple[Dict[str, Any], str]:
     """Runs structured Google Gemini vision skin analysis with strict safety scrubbing.
 
     Returns:
-        (sanitized_data_dict, mode_string: 'AI' | 'DEMO MODE')
+        (sanitized_data_dict, analysis_mode: 'ai' | 'demo' | 'error')
     """
-    if not image_base64 or not gemini_configured():
-        return demo_skin_analysis(profile), "DEMO MODE"
+    if is_demo_requested or not image_base64:
+        return demo_skin_analysis(profile), "demo"
+
+    if not gemini_configured():
+        return demo_skin_analysis(profile), "demo"
 
     system_instruction = (
         "You are VYBE, a safe personal transformation and cosmetic appearance assistant. "
-        "Analyze the provided face portrait solely for visible cosmetic characteristics. "
+        "Analyze the provided face portrait photograph solely for visible cosmetic characteristics. "
         "CRITICAL SAFETY & MEDICAL RULES:\n"
-        "1. STRICT NON-DIAGNOSTIC LANGUAGE: Never diagnose medical skin conditions (do not use terms like acne, eczema, rosacea, dermatitis, melasma, psoriasis). Use cosmetic observations like 'visible blemishes', 'visible redness', 'visible pores', 'uneven tone appearance'.\n"
+        "1. STRICT NON-DIAGNOSTIC LANGUAGE: Never diagnose medical skin conditions (do not use terms like acne, eczema, rosacea, dermatitis, melasma, psoriasis, melanoma, infection, fungal, carcinoma, ulcer). Use objective cosmetic observations like 'visible blemishes', 'visible redness', 'visible pores', 'uneven tone appearance', 'noticeable discoloration', 'prominent crusted visible skin changes', 'visible texture irregularity'. Never use 'board-certified'. Use 'qualified dermatologist'.\n"
         "2. NO PRESCRIPTION DRUGS: Never recommend prescription drugs (no Tretinoin, Accutane, Clindamycin, Steroids, Hydroquinone). Recommend only gentle over-the-counter ingredients (Niacinamide, Salicylic Acid, Hyaluronic Acid, Ceramides, Vitamin C, SPF).\n"
-        "3. DECISION FLOW & CLASSIFICATION:\n"
-        "   - 'routine': Normal/routine cosmetic skin (combination, oily, dry, normal, pores, mild shine). Set routine_level='basic_routine' and skin_analysis_status='routine'.\n"
-        "   - 'professional_review': Noticeable/significant visible concern (notable redness, marked irritation, severe dryness, persistent sensitivity). Set routine_level='professional_review' and skin_analysis_status='professional_review'.\n"
-        "   - 'uncertain': Dim lighting, blur, low contrast, or unclear face visibility. Set skin_type='Uncertain', confidence < 0.50, and skin_analysis_status='uncertain'.\n"
+        "3. THREE DECISION STATES & SEVERITY (skin_analysis_status):\n"
+        "   - 'routine': Normal/routine cosmetic skin (combination, oily, dry, normal, visible pores, mild shine, smooth or mild surface texture). Set visible_concern_severity='none' or 'mild', routine_level='basic_routine', professional_review_recommended=false, and skin_analysis_status='routine'.\n"
+        "   - 'professional_review': Significant, unusual, or marked visible concerns (e.g. prominent crusted visible skin changes, substantial visible skin changes, marked irritation, pronounced redness/flushing, extensive visible discoloration / blotchy pigmentation, visible texture abnormalities, periocular/eye area visible changes). Set visible_concern_severity='significant', routine_level='professional_review', professional_review_recommended=true, and skin_analysis_status='professional_review'.\n"
+        "   - 'uncertain': Dim lighting, extreme blur, low contrast, non-face imagery, or unclear face visibility. Set visible_concern_severity='uncertain', skin_type='Uncertain', confidence < 0.50, professional_review_recommended=false, and skin_analysis_status='uncertain'.\n"
         "4. Return strictly valid JSON adhering to the requested schema."
     )
 
@@ -624,21 +735,28 @@ async def run_skin_intelligence(
         '    "undertone": "Warm (Golden/Yellow)" | "Cool (Pink/Rosy)" | "Neutral" | "Olive" | "Uncertain",\n'
         '    "oiliness": "High" | "Moderate (T-zone)" | "Low" | "Balanced",\n'
         '    "dryness": "High" | "Moderate" | "Low" | "None",\n'
-        '    "visible_texture": "Smooth" | "Mild roughness" | "Visible texture",\n'
-        '    "redness": "None" | "Mild visible redness" | "Notable flushing",\n'
+        '    "visible_texture": "Smooth" | "Mild roughness" | "Visible texture" | "Irregular with prominent crusted visible skin changes",\n'
+        '    "redness": "None" | "Mild visible redness" | "Notable flushing" | "Pronounced redness",\n'
         '    "pores": "Minimal" | "Visible on nose/cheeks" | "Enlarged",\n'
-        '    "blemish_prone_appearance": "Low" | "Occasional visible blemishes" | "High blemish-prone appearance",\n'
-        '    "uneven_tone": "None" | "Mild uneven appearance" | "Notable uneven tone",\n'
+        '    "blemish_prone_appearance": "Low" | "Occasional visible blemishes" | "High blemish-prone appearance" | "Substantial visible skin changes",\n'
+        '    "uneven_tone": "None" | "Mild uneven appearance" | "Notable uneven tone" | "Extensive visible discoloration",\n'
         '    "confidence": 0.85\n'
         "  },\n"
         '  "visible_concerns": ["concern 1", "concern 2"],\n'
+        '  "visible_concern_severity": "none" | "mild" | "moderate" | "significant" | "uncertain",\n'
+        '  "professional_review_recommended": false,\n'
+        '  "professional_review_reason": "Optional brief non-diagnostic reason if professional review is recommended",\n'
         '  "routine_level": "basic_routine" | "professional_review",\n'
         '  "skin_analysis_status": "routine" | "professional_review" | "uncertain",\n'
         '  "analysis_notes": "Cosmetic observation summary",\n'
         '  "care_routine": {\n'
         '    "am": [{"step": "Cleanser", "title": "...", "detail": "..."}],\n'
         '    "pm": [{"step": "Cleanser", "title": "...", "detail": "..."}]\n'
-        "  }\n"
+        "  },\n"
+        '  "face_shape": "Oval" | "Round" | "Square" | "Heart" | "Diamond" | "Oblong",\n'
+        '  "hair_texture": "Straight" | "Wavy" | "Curly" | "Coily",\n'
+        '  "hair_thickness": "Fine" | "Medium" | "Thick",\n'
+        '  "hair_length": "Short" | "Medium" | "Long"\n'
         "}"
     )
 
@@ -651,9 +769,12 @@ async def run_skin_intelligence(
         )
         if isinstance(raw_result, dict):
             sanitized = sanitize_skin_analysis(raw_result, profile)
-            return sanitized, "AI"
-        logger.warning("Gemini skin analysis returned non-dict response, falling back to demo mode.")
+            for k in ("face_shape", "hair_texture", "hair_thickness", "hair_length"):
+                if k in raw_result:
+                    sanitized[k] = raw_result[k]
+            return sanitized, "ai"
+        logger.warning("Gemini skin analysis failed to return parsed JSON.")
     except Exception as exc:
-        logger.warning("Gemini skin analysis failed: %s", exc)
+        logger.warning("Gemini skin analysis error: %s", exc)
 
-    return demo_skin_analysis(profile), "DEMO MODE"
+    return {}, "error"

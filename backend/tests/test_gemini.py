@@ -339,31 +339,52 @@ async def test_analyze_appearance_endpoint_ai_success():
     from server import AppearanceInput, analyze_appearance
 
     mock_ai_output = {
+        "skin_profile": {
+            "skin_type": "Normal",
+            "skin_tone": "Medium",
+            "undertone": "Warm",
+            "visible_texture": "Smooth",
+            "redness": "None",
+            "pores": "Minimal",
+            "blemish_prone_appearance": "Low",
+            "uneven_tone": "None",
+            "confidence": 0.90,
+        },
+        "visible_concerns": ["Light shine"],
+        "routine_level": "basic_routine",
+        "skin_analysis_status": "routine",
+        "professional_review_recommended": False,
+        "analysis_notes": "Healthy skin barrier with minimal texture.",
+        "care_routine": {
+            "am": [{"step": "Cleanser", "title": "Gentle Cleanser", "detail": "Every morning"}],
+            "pm": [{"step": "Cleanser", "title": "Gentle Cleanser", "detail": "Every evening"}],
+        },
         "face_shape": "Oval",
-        "skin_type": "Normal",
         "hair_texture": "Wavy",
         "hair_thickness": "Medium",
         "hair_length": "Medium",
-        "visible_concerns": ["Light shine"],
-        "care": [{"title": "Gentle Cleanser", "detail": "Every morning"}],
     }
 
     dummy_user = {"id": "user-123", "email": "test@vybe.app", "name": "Test User"}
     mock_db = MagicMock()
     mock_db.appearance_analyses.insert_one = AsyncMock()
+    mock_db.skin_profiles.insert_one = AsyncMock()
+    mock_db.profiles.update_one = AsyncMock()
 
     with patch("server.get_profile", AsyncMock(return_value=DEMO_PROFILE)), \
-         patch("server.run_gemini", AsyncMock(return_value=mock_ai_output)), \
+         patch("server.run_skin_intelligence", AsyncMock(return_value=(mock_ai_output, "ai"))), \
          patch("server.db", mock_db):
 
-        response = await analyze_appearance(AppearanceInput(image_base64=None), dummy_user)
+        response = await analyze_appearance(AppearanceInput(image_base64="data:image/jpeg;base64,dGVzdA=="), dummy_user)
 
         assert response["mode"] == "AI"
+        assert response["analysis_mode"] == "ai"
         assert response["face_shape"] == "Oval"
         assert response["skin_type"] == "Normal"
         assert "user_id" not in response
         assert "_id" not in response
         assert mock_db.appearance_analyses.insert_one.call_count == 1
+        assert mock_db.skin_profiles.insert_one.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -373,18 +394,21 @@ async def test_analyze_appearance_endpoint_demo_fallback():
     dummy_user = {"id": "user-123", "email": "test@vybe.app", "name": "Test User"}
     mock_db = MagicMock()
     mock_db.appearance_analyses.insert_one = AsyncMock()
+    mock_db.skin_profiles.insert_one = AsyncMock()
+    mock_db.profiles.update_one = AsyncMock()
 
     with patch("server.get_profile", AsyncMock(return_value=DEMO_PROFILE)), \
-         patch("server.run_gemini", AsyncMock(return_value=None)), \
          patch("server.db", mock_db):
 
         response = await analyze_appearance(AppearanceInput(image_base64=None), dummy_user)
 
         assert response["mode"] == "DEMO MODE"
+        assert response["analysis_mode"] == "demo"
         assert "face_shape" in response
         assert "care" in response
         assert len(response["care"]) == 3
         assert mock_db.appearance_analyses.insert_one.call_count == 1
+        assert mock_db.skin_profiles.insert_one.call_count == 1
 
 
 @pytest.mark.asyncio
